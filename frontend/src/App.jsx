@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ToastProvider } from './components/Toast';
+import { healthAPI } from './services/api';
 import DashboardLayout from './layouts/DashboardLayout';
 import Dashboard from './pages/Dashboard';
 import HealthProfile from './pages/HealthProfile';
@@ -10,6 +11,18 @@ import BloodReports from './pages/BloodReports';
 import Recommendations from './pages/Recommendations';
 
 export default function App() {
+  useEffect(() => {
+    // Backend connectivity check for FastAPI on startup
+    healthAPI
+      .check()
+      .then((data) => {
+        console.log('[Vitanex AI API] Backend connected successfully:', data);
+      })
+      .catch((err) => {
+        console.warn('[Vitanex AI API] Backend connectivity check:', err.message);
+      });
+  }, []);
+
   return (
     <ToastProvider>
       <BrowserRouter>

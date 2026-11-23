@@ -22,7 +22,7 @@ import {
 import Modal from '../components/Modal';
 import { BLOOD_REPORT_VALUES, USER_PROFILE } from '../data/mockData';
 import { useToast } from '../components/Toast';
-import supabase from '../lib/supabaseClient';
+import { bloodReportsAPI } from '../services/api';
 import {
   extractTextFromPdf,
   extractTextFromImage,
@@ -58,22 +58,13 @@ export default function BloodReports() {
   const fileInputRef = useRef(null);
   const { showToast } = useToast();
 
-  // Load previously saved blood reports from Supabase
+  // Load previously saved blood reports from FastAPI Backend
   const loadReports = useCallback(async () => {
     setIsLoadingHistory(true);
     setHistoryError(null);
     try {
-      const { data, error } = await supabase
-        .from('blood_reports')
-        .select('*')
-        .eq('demo_user_id', DEMO_USER_ID)
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        setHistoryError(error);
-      } else {
-        setSavedReports(data || []);
-      }
+      const response = await bloodReportsAPI.list();
+      setSavedReports(response.data || []);
     } catch (err) {
       setHistoryError(err);
     } finally {
@@ -243,28 +234,11 @@ export default function BloodReports() {
     let uploadedFilePath = null;
 
     try {
-      // 1. Upload original file to Supabase Storage bucket 'blood-reports'
-      const fileExt = selectedFile.name.split('.').pop();
-      const sanitizedName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const uniqueFileName = `${DEMO_USER_ID}/${Date.now()}_${sanitizedName}`;
+      // 1. Upload original file via FastAPI Backend
+      const uploadRes = await bloodReportsAPI.uploadFile(selectedFile);
+      uploadedFilePath = uploadRes.data?.file_path || null;
 
-      const { data: storageData, error: storageError } = await supabase.storage
-        .from(STORAGE_BUCKET)
-        .upload(uniqueFileName, selectedFile, {
-          cacheControl: '3600',
-          upsert: false,
-        });
-
-      if (storageError) {
-        console.error('[BloodReports] Storage upload error:', storageError);
-        throw new Error(
-          `Storage upload failed: ${storageError.message}. Make sure the bucket '${STORAGE_BUCKET}' exists in your Supabase Dashboard.`
-        );
-      }
-
-      uploadedFilePath = uniqueFileName;
-
-      // 2. Prepare payload for database table 'blood_reports'
+      // 2. Prepare payload for FastAPI Backend to persist in public.blood_reports
       const b = extractedReview.biomarkers;
       const dbPayload = {
         demo_user_id: DEMO_USER_ID,
@@ -286,24 +260,13 @@ export default function BloodReports() {
         },
         original_file_path: uploadedFilePath,
         extraction_status: 'Reviewed & Saved',
-        created_at: new Date().toISOString(),
       };
 
-      const { data: insertData, error: insertError } = await supabase
-        .from('blood_reports')
-        .insert([dbPayload])
-        .select();
-
-      if (insertError) {
-        // Rollback uploaded file if DB insertion failed
-        await supabase.storage.from(STORAGE_BUCKET).remove([uploadedFilePath]);
-        console.error('[BloodReports] Database insert error:', insertError);
-        throw new Error(`Database insert failed: ${insertError.message}`);
-      }
+      await bloodReportsAPI.create(dbPayload);
 
       showToast({
-        title: 'Report Saved to Supabase',
-        message: 'Original document stored in Supabase Storage and biomarkers recorded in database.',
+        title: 'Report Saved',
+        message: 'Original document stored and biomarkers recorded via Vitanex AI Backend.',
         type: 'success',
       });
 
@@ -316,7 +279,7 @@ export default function BloodReports() {
     } catch (err) {
       showToast({
         title: 'Save Failed',
-        message: err.message || 'Could not save report to Supabase.',
+        message: err.message || 'Could not save report to backend.',
         type: 'error',
       });
     } finally {
@@ -324,26 +287,11 @@ export default function BloodReports() {
     }
   };
 
-  // Delete a saved report from Supabase (Database + Storage file)
+  // Delete a saved report from FastAPI Backend
   const handleDeleteReport = async (report) => {
     setDeletingReportId(report.id);
     try {
-      // 1. Delete from Supabase Database
-      const { data, error } = await supabase
-        .from('blood_reports')
-        .delete()
-        .eq('id', report.id)
-        .eq('demo_user_id', DEMO_USER_ID)
-        .select();
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      // 2. Remove file from Supabase Storage if path exists
-      if (report.original_file_path) {
-        await supabase.storage.from(STORAGE_BUCKET).remove([report.original_file_path]);
-      }
+      await bloodReportsAPI.delete(report.id);
 
       // Remove from local state
       setSavedReports((prev) => prev.filter((r) => r.id !== report.id));
@@ -354,13 +302,13 @@ export default function BloodReports() {
 
       showToast({
         title: 'Report Deleted',
-        message: 'Blood report was removed from your dashboard and Supabase storage.',
+        message: 'Blood report was removed via backend.',
         type: 'success',
       });
     } catch (err) {
       showToast({
         title: 'Delete Failed',
-        message: err.message || 'Could not delete report from Supabase.',
+        message: err.message || 'Could not delete report from backend.',
         type: 'error',
       });
     } finally {
@@ -368,8 +316,8 @@ export default function BloodReports() {
     }
   };
 
-  // Get viewable public URL for uploaded original report
-  const handleViewOriginalFile = (filePath) => {
+  // Get viewable public URL for uploaded original report via FastAPI Backend
+  const handleViewOriginalFile = async (filePath) => {
     if (!filePath) {
       showToast({
         title: 'File Not Available',
@@ -378,9 +326,23 @@ export default function BloodReports() {
       });
       return;
     }
-    const { data } = supabase.storage.from(STORAGE_BUCKET).getPublicUrl(filePath);
-    if (data?.publicUrl) {
-      window.open(data.publicUrl, '_blank', 'noopener,noreferrer');
+    try {
+      const res = await bloodReportsAPI.getFileUrl(filePath);
+      if (res.data?.public_url) {
+        window.open(res.data.public_url, '_blank', 'noopener,noreferrer');
+      } else {
+        showToast({
+          title: 'URL Not Available',
+          message: 'Could not generate a viewable link for this file.',
+          type: 'warning',
+        });
+      }
+    } catch (err) {
+      showToast({
+        title: 'File Access Error',
+        message: err.message || 'Could not open file URL from backend.',
+        type: 'error',
+      });
     }
   };
 

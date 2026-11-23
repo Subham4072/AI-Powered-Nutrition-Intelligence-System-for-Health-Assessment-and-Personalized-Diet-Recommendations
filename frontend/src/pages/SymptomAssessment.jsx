@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { SYMPTOM_QUESTIONS, USER_PROFILE } from '../data/mockData';
 import { useToast } from '../components/Toast';
-import supabase from '../lib/supabaseClient';
+import { symptomAssessmentAPI } from '../services/api';
 import AssessmentHistory from '../components/AssessmentHistory';
 
 const DEMO_USER_ID = 'subham_demo_001';
@@ -38,22 +38,13 @@ export default function SymptomAssessment() {
 
   const answeredCount = Object.values(answers).filter(Boolean).length;
 
-  // Load previously submitted assessments from Supabase
+  // Load previously submitted assessments from FastAPI Backend
   const loadHistory = useCallback(async () => {
     setIsLoadingHistory(true);
     setHistoryError(null);
     try {
-      const { data, error } = await supabase
-        .from('symptom_assessments')
-        .select('*')
-        .eq('demo_user_id', DEMO_USER_ID)
-        .order('created_at', { ascending: false });
-
-      if (error) {
-        setHistoryError(error);
-      } else {
-        setAssessments(data || []);
-      }
+      const response = await symptomAssessmentAPI.list();
+      setAssessments(response.data || []);
     } catch (err) {
       setHistoryError(err);
     } finally {
@@ -117,25 +108,12 @@ export default function SymptomAssessment() {
     };
 
     try {
-      const { data, error } = await supabase
-        .from('symptom_assessments')
-        .insert([assessmentPayload])
-        .select();
-
-      if (error) {
-        showToast({
-          title: 'Supabase Error',
-          message: error.message || 'Failed to insert assessment record into Supabase.',
-          type: 'error',
-        });
-        return;
-      }
-
-      const insertedRecord = data && data.length > 0 ? data[0] : assessmentPayload;
+      const response = await symptomAssessmentAPI.submit(assessmentPayload);
+      const insertedRecord = response.data || assessmentPayload;
       setSubmittedData(insertedRecord);
       showToast({
         title: 'Assessment Saved',
-        message: `Successfully saved record to 'symptom_assessments' in Supabase.`,
+        message: 'Successfully recorded symptom questionnaire via Vitanex AI Backend.',
         type: 'success',
       });
 
@@ -143,8 +121,8 @@ export default function SymptomAssessment() {
       await loadHistory();
     } catch (err) {
       showToast({
-        title: 'Connection Error',
-        message: err.message || 'Unexpected error while connecting to Supabase.',
+        title: 'Submission Error',
+        message: err.message || 'Failed to submit symptom assessment to backend.',
         type: 'error',
       });
     } finally {
@@ -154,49 +132,21 @@ export default function SymptomAssessment() {
 
   const handleDeleteAssessment = async (id) => {
     try {
-      const { data, error } = await supabase
-        .from('symptom_assessments')
-        .delete()
-        .eq('id', id)
-        .eq('demo_user_id', DEMO_USER_ID)
-        .select();
-
-      if (error) {
-        showToast({
-          title: 'Delete Failed',
-          message: error.message || 'Could not delete assessment from Supabase.',
-          type: 'error',
-        });
-        return;
-      }
-
-      // If RLS policy blocked the deletion (0 rows deleted)
-      if (!data || data.length === 0) {
-        showToast({
-          title: 'Deletion Notice',
-          message:
-            'Record was not deleted by Supabase. Please run the DELETE policy SQL in your Supabase SQL Editor.',
-          type: 'warning',
-        });
-        return;
-      }
-
+      await symptomAssessmentAPI.delete(id);
       // Remove from dashboard state
       setAssessments((prev) => prev.filter((item) => item.id !== id));
-
       if (submittedData?.id === id) {
         setSubmittedData(null);
       }
-
       showToast({
         title: 'Assessment Deleted',
-        message: 'The record was deleted from both the dashboard and your Supabase database.',
+        message: 'Assessment was successfully removed.',
         type: 'success',
       });
     } catch (err) {
       showToast({
-        title: 'Error',
-        message: err.message || 'Unexpected error while deleting assessment.',
+        title: 'Delete Failed',
+        message: err.message || 'Could not delete assessment via backend.',
         type: 'error',
       });
     }
