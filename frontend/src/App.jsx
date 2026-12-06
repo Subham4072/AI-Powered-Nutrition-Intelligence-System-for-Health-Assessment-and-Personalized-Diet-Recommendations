@@ -9,6 +9,9 @@ import FoodDiary from './pages/FoodDiary';
 import SymptomAssessment from './pages/SymptomAssessment';
 import BloodReports from './pages/BloodReports';
 import Recommendations from './pages/Recommendations';
+import Login from './pages/Login';
+import Signup from './pages/Signup';
+import ForgotPassword from './pages/ForgotPassword';
 
 export default function App() {
   useEffect(() => {
@@ -27,6 +30,12 @@ export default function App() {
     <ToastProvider>
       <BrowserRouter>
         <Routes>
+          {/* Authentication Routes */}
+          <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
+          <Route path="/forgot-password" element={<ForgotPassword />} />
+
+          {/* Main Application Dashboard Layout Routes */}
           <Route element={<DashboardLayout />}>
             <Route path="/" element={<Dashboard />} />
             <Route path="/health-profile" element={<HealthProfile />} />
