@@ -20,12 +20,12 @@ import StatCard from '../components/StatCard';
 import ProgressBar from '../components/ProgressBar';
 import { NutrientIntakeChart, MacroDistributionChart } from '../components/NutritionChart';
 import {
-  USER_PROFILE,
   NUTRITION_OVERVIEW,
   NUTRIENT_INTAKE_BAR_DATA,
   MACRO_DISTRIBUTION_DATA,
   INITIAL_FOOD_DIARY,
 } from '../data/mockData';
+import { useUserProfile } from '../context/UserProfileContext';
 import nutritionCharacterImg from '../assets/nutrition-character.png';
 
 const STAT_ICONS = {
@@ -43,6 +43,8 @@ const MEAL_ICONS = {
 };
 
 export default function Dashboard() {
+  const { userProfile: USER_PROFILE } = useUserProfile();
+
   return (
     <div className="space-y-7">
       {/* Welcome Banner & User Summary */}

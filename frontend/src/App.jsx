@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ToastProvider } from './components/Toast';
+import { UserProfileProvider } from './context/UserProfileContext';
 import { healthAPI } from './services/api';
 import DashboardLayout from './layouts/DashboardLayout';
 import Dashboard from './pages/Dashboard';
@@ -12,6 +13,7 @@ import Recommendations from './pages/Recommendations';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import ForgotPassword from './pages/ForgotPassword';
+import ProfileSetup from './pages/ProfileSetup';
 
 export default function App() {
   useEffect(() => {
@@ -28,25 +30,28 @@ export default function App() {
 
   return (
     <ToastProvider>
-      <BrowserRouter>
-        <Routes>
-          {/* Authentication Routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/signup" element={<Signup />} />
-          <Route path="/forgot-password" element={<ForgotPassword />} />
+      <UserProfileProvider>
+        <BrowserRouter>
+          <Routes>
+            {/* Authentication & Onboarding Routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/signup" element={<Signup />} />
+            <Route path="/forgot-password" element={<ForgotPassword />} />
+            <Route path="/profile-setup" element={<ProfileSetup />} />
 
-          {/* Main Application Dashboard Layout Routes */}
-          <Route element={<DashboardLayout />}>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/health-profile" element={<HealthProfile />} />
-            <Route path="/food-diary" element={<FoodDiary />} />
-            <Route path="/symptom-assessment" element={<SymptomAssessment />} />
-            <Route path="/blood-reports" element={<BloodReports />} />
-            <Route path="/recommendations" element={<Recommendations />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+            {/* Main Application Dashboard Layout Routes */}
+            <Route element={<DashboardLayout />}>
+              <Route path="/" element={<Dashboard />} />
+              <Route path="/health-profile" element={<HealthProfile />} />
+              <Route path="/food-diary" element={<FoodDiary />} />
+              <Route path="/symptom-assessment" element={<SymptomAssessment />} />
+              <Route path="/blood-reports" element={<BloodReports />} />
+              <Route path="/recommendations" element={<Recommendations />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </UserProfileProvider>
     </ToastProvider>
   );
 }

@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import VitanexLogo from './VitanexLogo';
+import { useUserProfile } from '../context/UserProfileContext';
 
 export const NAV_ITEMS = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -26,6 +27,8 @@ export const NAV_ITEMS = [
 ];
 
 export default function Sidebar({ isOpen, onClose }) {
+  const { userProfile } = useUserProfile();
+
   return (
     <>
       {/* Mobile Backdrop */}
@@ -167,7 +170,9 @@ export default function Sidebar({ isOpen, onClose }) {
                 <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse" />
                 Optimal Track
               </span>
-              <span className="text-[#DDF5D9] font-semibold">Subham</span>
+              <span className="text-[#DDF5D9] font-semibold truncate max-w-[110px]">
+                {userProfile?.name || 'Subham'}
+              </span>
             </div>
           </div>
         </div>

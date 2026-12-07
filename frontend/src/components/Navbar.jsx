@@ -1,8 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Bell, Calendar, Menu, ChevronRight, Sparkles } from 'lucide-react';
-import { SAMPLE_NOTIFICATIONS, USER_PROFILE } from '../data/mockData';
+import { SAMPLE_NOTIFICATIONS } from '../data/mockData';
+import { useUserProfile } from '../context/UserProfileContext';
 
 export default function Navbar({ pageTitle, onMenuClick }) {
+  const { userProfile: USER_PROFILE } = useUserProfile();
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState(SAMPLE_NOTIFICATIONS);
   const dropdownRef = useRef(null);
@@ -117,7 +119,7 @@ export default function Navbar({ pageTitle, onMenuClick }) {
           {/* User Profile Summary */}
           <div className="flex items-center gap-3 pl-2 sm:pl-3 sm:border-l border-[#176B38]/15">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#DDF5D9] text-[#176B38] text-sm font-bold border border-[#176B38]/20 shadow-sm">
-              S
+              {(USER_PROFILE.name || 'S').charAt(0).toUpperCase()}
             </div>
             <div className="hidden sm:block text-left">
               <p className="text-sm font-bold text-[#202B25] leading-tight">

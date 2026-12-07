@@ -1,0 +1,408 @@
+import React, { useState, useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  Sparkles,
+} from 'lucide-react';
+import VitanexLogo from '../components/VitanexLogo';
+import StepIndicator from '../components/onboarding/StepIndicator';
+import PersonalInformationForm from '../components/onboarding/PersonalInformationForm';
+import HealthLifestyleForm from '../components/onboarding/HealthLifestyleForm';
+import ProfileReview from '../components/onboarding/ProfileReview';
+import { useToast } from '../components/Toast';
+import { useUserProfile } from '../context/UserProfileContext';
+import { healthProfileAPI } from '../services/api';
+
+export default function ProfileSetup() {
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const { signupDraft, userProfile, completeOnboardingProfile } = useUserProfile();
+
+  const [currentStep, setCurrentStep] = useState(1);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isConfirmed, setIsConfirmed] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
+  const [errors, setErrors] = useState({});
+
+  const [formData, setFormData] = useState({
+    fullName: signupDraft?.fullName || '',
+    age: '',
+    gender: '',
+    height: '',
+    heightUnit: 'cm',
+    weight: '',
+    weightUnit: 'kg',
+    dob: '',
+    dietaryPreference: '',
+    healthGoal: '',
+    activityLevel: '',
+    foodAllergies: [],
+    otherAllergy: '',
+    foodRestrictions: [],
+    otherRestriction: '',
+    additionalNotes: '',
+  });
+
+  // Pre-fill name if signup draft arrives cleanly
+  useEffect(() => {
+    if (signupDraft?.fullName && !formData.fullName) {
+      setFormData((prev) => ({ ...prev, fullName: signupDraft.fullName }));
+    }
+  }, [signupDraft, formData.fullName]);
+
+  const handleFieldChange = (field, value) => {
+    setFormData((prev) => ({ ...prev, [field]: value }));
+    if (errors[field]) {
+      setErrors((prev) => ({ ...prev, [field]: '' }));
+    }
+  };
+
+  const handleToggleAllergy = (allergy) => {
+    setFormData((prev) => {
+      if (allergy === 'No known allergies') {
+        const alreadySelected = prev.foodAllergies.includes('No known allergies');
+        return {
+          ...prev,
+          foodAllergies: alreadySelected ? [] : ['No known allergies'],
+          otherAllergy: '',
+        };
+      }
+
+      const withoutNone = prev.foodAllergies.filter((item) => item !== 'No known allergies');
+      const exists = withoutNone.includes(allergy);
+      const next = exists
+        ? withoutNone.filter((item) => item !== allergy)
+        : [...withoutNone, allergy];
+
+      return {
+        ...prev,
+        foodAllergies: next,
+        otherAllergy: next.includes('Other') ? prev.otherAllergy : '',
+      };
+    });
+  };
+
+  const handleToggleRestriction = (restriction) => {
+    setFormData((prev) => {
+      if (restriction === 'None') {
+        const already = prev.foodRestrictions.includes('None');
+        return {
+          ...prev,
+          foodRestrictions: already ? [] : ['None'],
+        };
+      }
+
+      const withoutNone = prev.foodRestrictions.filter((item) => item !== 'None');
+      const exists = withoutNone.includes(restriction);
+      const next = exists
+        ? withoutNone.filter((item) => item !== restriction)
+        : [...withoutNone, restriction];
+
+      return { ...prev, foodRestrictions: next };
+    });
+  };
+
+  const validateStep1 = () => {
+    const nextErrors = {};
+
+    if (!formData.fullName.trim()) {
+      nextErrors.fullName = 'Full name is required.';
+    } else if (formData.fullName.trim().length < 2) {
+      nextErrors.fullName = 'Please enter at least 2 characters.';
+    }
+
+    const ageNum = Number(formData.age);
+    if (!formData.age || Number.isNaN(ageNum)) {
+      nextErrors.age = 'Age is required.';
+    } else if (ageNum < 10 || ageNum > 110) {
+      nextErrors.age = 'Please enter a valid age between 10 and 110.';
+    }
+
+    if (!formData.gender) {
+      nextErrors.gender = 'Please select your gender.';
+    }
+
+    const heightNum = Number(formData.height);
+    if (!formData.height || Number.isNaN(heightNum) || heightNum <= 0) {
+      nextErrors.height = 'Height is required.';
+    } else if (formData.heightUnit === 'cm' && (heightNum < 100 || heightNum > 250)) {
+      nextErrors.height = 'Height in cm should be between 100 and 250.';
+    } else if (formData.heightUnit === 'ft' && (heightNum < 3.3 || heightNum > 8.2)) {
+      nextErrors.height = 'Height in ft should be between 3.3 and 8.2.';
+    }
+
+    const weightNum = Number(formData.weight);
+    if (!formData.weight || Number.isNaN(weightNum) || weightNum <= 0) {
+      nextErrors.weight = 'Current weight is required.';
+    } else if (formData.weightUnit === 'kg' && (weightNum < 25 || weightNum > 300)) {
+      nextErrors.weight = 'Weight in kg should be between 25 and 300.';
+    } else if (formData.weightUnit === 'lbs' && (weightNum < 55 || weightNum > 660)) {
+      nextErrors.weight = 'Weight in lbs should be between 55 and 660.';
+    }
+
+    setErrors(nextErrors);
+
+    if (Object.keys(nextErrors).length > 0) {
+      showToast({
+        title: 'Incomplete Personal Information',
+        message: Object.values(nextErrors)[0],
+        type: 'error',
+      });
+      return false;
+    }
+
+    return true;
+  };
+
+  const validateStep2 = () => {
+    const nextErrors = {};
+
+    if (!formData.dietaryPreference) {
+      nextErrors.dietaryPreference = 'Please select a dietary preference.';
+    }
+    if (!formData.healthGoal) {
+      nextErrors.healthGoal = 'Please select your primary health goal.';
+    }
+    if (!formData.activityLevel) {
+      nextErrors.activityLevel = 'Please select your typical activity level.';
+    }
+
+    setErrors(nextErrors);
+
+    if (Object.keys(nextErrors).length > 0) {
+      showToast({
+        title: 'Incomplete Lifestyle Details',
+        message: Object.values(nextErrors)[0],
+        type: 'error',
+      });
+      return false;
+    }
+
+    return true;
+  };
+
+  const handleNext = () => {
+    if (currentStep === 1 && !validateStep1()) return;
+    if (currentStep === 2 && !validateStep2()) return;
+    setErrors({});
+    setCurrentStep((prev) => Math.min(3, prev + 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBack = () => {
+    setErrors({});
+    setConfirmError('');
+    setCurrentStep((prev) => Math.max(1, prev - 1));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleEditStep = (stepNumber) => {
+    setErrors({});
+    setConfirmError('');
+    setCurrentStep(stepNumber);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCompleteProfile = async () => {
+    if (!validateStep1()) {
+      setCurrentStep(1);
+      return;
+    }
+    if (!validateStep2()) {
+      setCurrentStep(2);
+      return;
+    }
+    if (!isConfirmed) {
+      const msg = 'Please confirm that the information provided above is accurate.';
+      setConfirmError(msg);
+      showToast({
+        title: 'Confirmation Required',
+        message: msg,
+        type: 'error',
+      });
+      return;
+    }
+
+    setConfirmError('');
+    setIsSubmitting(true);
+
+    const payload = {
+      name: formData.fullName.trim(),
+      age: Number(formData.age),
+      gender: formData.gender,
+      dob: formData.dob || null,
+      height: Number(formData.height),
+      height_unit: formData.heightUnit,
+      weight: Number(formData.weight),
+      weight_unit: formData.weightUnit,
+      dietary_preference: formData.dietaryPreference,
+      health_goal: formData.healthGoal,
+      activity_level: formData.activityLevel,
+      food_allergies: formData.foodAllergies,
+      other_allergy: formData.otherAllergy.trim() || null,
+      food_restrictions: formData.foodRestrictions,
+      other_restriction: formData.otherRestriction.trim() || null,
+      additional_notes: formData.additionalNotes.trim() || null,
+      profile_completed: true,
+    };
+
+    try {
+      const response = await healthProfileAPI.create(payload);
+      const savedProfile = response?.data || payload;
+      completeOnboardingProfile(savedProfile);
+
+      showToast({
+        title: 'Profile Setup Complete!',
+        message: `Welcome to Vitanex AI, ${savedProfile.name || formData.fullName.trim()}. Your personalized dashboard is ready.`,
+        type: 'success',
+      });
+
+      navigate('/');
+    } catch (err) {
+      showToast({
+        title: 'Profile Save Failed',
+        message: err.message || 'Unable to connect to Vitanex AI Backend to save your profile.',
+        type: 'error',
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen w-full bg-[#F8FAF7] text-[#1E293B] overflow-x-hidden py-7 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-[1040px] mx-auto">
+        {/* Top Onboarding Header */}
+        <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <Link
+            to="/"
+            className="inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#166534]/40 rounded-2xl w-fit"
+          >
+            <VitanexLogo
+              size="h-11 w-11"
+              withText={true}
+              showSubtitle={true}
+              variant="badge"
+              theme="light"
+            />
+          </Link>
+
+          <div className="inline-flex items-center gap-1.5 rounded-full bg-[#DCFCE7] border border-[#166534]/15 px-3.5 py-1.5 text-xs font-semibold text-[#166534] w-fit">
+            <Sparkles className="h-3.5 w-3.5 text-[#10B981]" aria-hidden="true" />
+            <span>Step {currentStep} of 3 &middot; Onboarding</span>
+          </div>
+        </header>
+
+        {/* Page Intro Banner */}
+        <div className="text-center max-w-2xl mx-auto mb-7">
+          <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#1E293B]">
+            Let&apos;s personalize your health journey.
+          </h1>
+          <p className="mt-2 text-sm text-[#64748B] leading-relaxed">
+            Tell us a little about yourself so we can understand your nutritional needs better.
+          </p>
+        </div>
+
+        {/* Horizontal 3-Step Indicator */}
+        <div className="max-w-2xl mx-auto">
+          <StepIndicator currentStep={currentStep} />
+        </div>
+
+        {/* Main White Onboarding Card */}
+        <div className="rounded-3xl bg-white border border-[#166534]/10 shadow-[0_16px_45px_rgba(22,101,52,0.06)] p-5 sm:p-8 lg:p-10">
+          {currentStep === 1 && (
+            <PersonalInformationForm
+              data={formData}
+              errors={errors}
+              onChange={handleFieldChange}
+              onSelectGender={(val) => handleFieldChange('gender', val)}
+            />
+          )}
+
+          {currentStep === 2 && (
+            <HealthLifestyleForm
+              data={formData}
+              errors={errors}
+              onChange={handleFieldChange}
+              onToggleAllergy={handleToggleAllergy}
+              onToggleRestriction={handleToggleRestriction}
+            />
+          )}
+
+          {currentStep === 3 && (
+            <ProfileReview
+              data={formData}
+              isConfirmed={isConfirmed}
+              confirmError={confirmError}
+              onToggleConfirm={(checked) => {
+                setIsConfirmed(checked);
+                if (confirmError) setConfirmError('');
+              }}
+              onEditStep={handleEditStep}
+            />
+          )}
+
+          {/* Footer Step Navigation Controls */}
+          <div className="mt-8 pt-6 border-t border-slate-100 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
+            <div>
+              {currentStep > 1 ? (
+                <button
+                  type="button"
+                  onClick={handleBack}
+                  disabled={isSubmitting}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white hover:bg-[#F8FAF7] hover:border-[#166534]/30 px-5 py-2.5 text-sm font-semibold text-[#1E293B] transition-all duration-200 disabled:opacity-60 cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <span>Back</span>
+                </button>
+              ) : (
+                <Link
+                  to="/"
+                  className="inline-flex items-center justify-center sm:justify-start gap-1.5 text-xs font-semibold text-[#64748B] hover:text-[#166534] py-2 transition-colors"
+                >
+                  Skip for now &rarr; Dashboard ({userProfile.name})
+                </Link>
+              )}
+            </div>
+
+            <div>
+              {currentStep < 3 ? (
+                <button
+                  type="button"
+                  onClick={handleNext}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] hover:bg-[#14532D] active:scale-[0.99] px-6 py-3 text-sm font-semibold text-white shadow-sm hover:shadow-md focus:outline-none focus-visible:ring-4 focus-visible:ring-[#10B981]/30 transition-all duration-200 cursor-pointer"
+                >
+                  <span>Next</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCompleteProfile}
+                  disabled={isSubmitting}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] hover:bg-[#14532D] active:scale-[0.99] px-7 py-3 text-sm font-semibold text-white shadow-sm hover:shadow-md focus:outline-none focus-visible:ring-4 focus-visible:ring-[#10B981]/30 transition-all duration-200 disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />
+                      <span>Completing Profile...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4.5 w-4.5" aria-hidden="true" />
+                      <span>Complete Profile</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+

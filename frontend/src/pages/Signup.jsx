@@ -6,6 +6,7 @@ import AuthInput from '../components/AuthInput';
 import PasswordInput from '../components/PasswordInput';
 import GoogleAuthButton from '../components/GoogleAuthButton';
 import { useToast } from '../components/Toast';
+import { useUserProfile } from '../context/UserProfileContext';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -20,6 +21,7 @@ export default function Signup() {
 
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { beginOnboarding } = useUserProfile();
 
   const validateForm = () => {
     const nextErrors = {};
@@ -74,12 +76,16 @@ export default function Signup() {
     setIsLoading(true);
     setTimeout(() => {
       setIsLoading(false);
+      beginOnboarding({
+        fullName: fullName.trim(),
+        email: email.trim(),
+      });
       showToast({
         title: 'Account Created',
-        message: `Welcome to Vitanex AI, ${fullName.trim()}! You can now sign in.`,
+        message: `Welcome to Vitanex AI, ${fullName.trim()}! Let's complete your health profile.`,
         type: 'success',
       });
-      navigate('/login');
+      navigate('/profile-setup');
     }, 700);
   };
 

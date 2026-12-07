@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   User,
   Ruler,
@@ -20,17 +20,21 @@ import {
 } from 'lucide-react';
 import { USER_PROFILE } from '../data/mockData';
 import { useToast } from '../components/Toast';
+import { useUserProfile } from '../context/UserProfileContext';
+import { healthProfileAPI } from '../services/api';
 
-const DEFAULT_FORM = {
-  name: USER_PROFILE.name,
-  age: USER_PROFILE.age,
-  gender: USER_PROFILE.gender,
-  heightCm: USER_PROFILE.heightCm,
-  weightKg: USER_PROFILE.weightKg,
-  dietaryPreference: USER_PROFILE.dietaryPreference,
-  healthGoal: USER_PROFILE.shortGoal,
-  activityLevel: USER_PROFILE.activityLevel,
-};
+function buildFormFromUser(user) {
+  return {
+    name: user.name || USER_PROFILE.name,
+    age: user.age || USER_PROFILE.age,
+    gender: user.gender || USER_PROFILE.gender,
+    heightCm: user.heightCm || USER_PROFILE.heightCm,
+    weightKg: user.weightKg || USER_PROFILE.weightKg,
+    dietaryPreference: user.dietaryPreference || USER_PROFILE.dietaryPreference,
+    healthGoal: user.shortGoal || USER_PROFILE.shortGoal,
+    activityLevel: user.activityLevel || USER_PROFILE.activityLevel,
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /*                        CUSTOM 3D-STYLED HEALTH ICONS                       */
@@ -306,8 +310,14 @@ function getBmiData(heightCm, weightKg) {
 /* -------------------------------------------------------------------------- */
 
 export default function HealthProfile() {
-  const [profile, setProfile] = useState(DEFAULT_FORM);
+  const { userProfile, updateUserProfile } = useUserProfile();
+  const [profile, setProfile] = useState(() => buildFormFromUser(userProfile));
+  const [isSaving, setIsSaving] = useState(false);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    setProfile(buildFormFromUser(userProfile));
+  }, [userProfile]);
 
   const bmiData = getBmiData(profile.heightCm, profile.weightKg);
 
@@ -316,20 +326,52 @@ export default function HealthProfile() {
     setProfile((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
-    showToast({
-      title: 'Profile Updated (Preview)',
-      message: `Saved personalized health profile settings for ${profile.name}.`,
-      type: 'success',
-    });
+    setIsSaving(true);
+
+    const updatedFrontend = {
+      name: profile.name.trim() || USER_PROFILE.name,
+      age: Number(profile.age) || USER_PROFILE.age,
+      gender: profile.gender,
+      heightCm: Number(profile.heightCm) || USER_PROFILE.heightCm,
+      weightKg: Number(profile.weightKg) || USER_PROFILE.weightKg,
+      dietaryPreference: profile.dietaryPreference,
+      shortGoal: profile.healthGoal,
+      activityLevel: profile.activityLevel,
+    };
+
+    try {
+      await healthProfileAPI.update(userProfile.id || 'default', {
+        name: updatedFrontend.name,
+        age: updatedFrontend.age,
+        gender: updatedFrontend.gender,
+        height: updatedFrontend.heightCm,
+        height_unit: 'cm',
+        weight: updatedFrontend.weightKg,
+        weight_unit: 'kg',
+        dietary_preference: updatedFrontend.dietaryPreference,
+        health_goal: updatedFrontend.shortGoal,
+        activity_level: updatedFrontend.activityLevel,
+      });
+    } catch {
+      // Keep local profile state updated even when backend server is offline
+    } finally {
+      updateUserProfile(updatedFrontend);
+      setIsSaving(false);
+      showToast({
+        title: 'Profile Updated',
+        message: `Saved personalized health profile settings for ${updatedFrontend.name}.`,
+        type: 'success',
+      });
+    }
   };
 
   const handleReset = () => {
-    setProfile(DEFAULT_FORM);
+    setProfile(buildFormFromUser(USER_PROFILE));
     showToast({
       title: 'Profile Reset',
-      message: 'Restored predefined default values for Subham.',
+      message: `Restored predefined default values for ${USER_PROFILE.name}.`,
       type: 'info',
     });
   };
@@ -568,6 +610,47 @@ export default function HealthProfile() {
                   {profile.activityLevel}
                 </span>
               </div>
+
+              {(userProfile.foodAllergies?.length > 0 || userProfile.foodRestrictions?.length > 0) && (
+                <div className="rounded-2xl bg-[#FAF8F0]/90 p-3.5 border border-[#176B38]/10 shadow-2xs space-y-2">
+                  {userProfile.foodAllergies?.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#617268] mr-1">Allergies:</span>
+                      {userProfile.foodAllergies.map((item) => (
+                        <span
+                          key={item}
+                          className="rounded-full bg-white border border-[#176B38]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#176B38]"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                      {userProfile.otherAllergy && (
+                        <span className="rounded-full bg-white border border-[#176B38]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#176B38]">
+                          {userProfile.otherAllergy}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {userProfile.foodRestrictions?.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#617268] mr-1">Avoids:</span>
+                      {userProfile.foodRestrictions.map((item) => (
+                        <span
+                          key={item}
+                          className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#202B25]"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                      {userProfile.otherRestriction && (
+                        <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#202B25]">
+                          {userProfile.otherRestriction}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -739,6 +822,7 @@ export default function HealthProfile() {
                 <option value="Male">Male</option>
                 <option value="Female">Female</option>
                 <option value="Other">Other</option>
+                <option value="Prefer not to say">Prefer not to say</option>
               </select>
             </div>
 
@@ -797,6 +881,7 @@ export default function HealthProfile() {
                 <option value="Vegetarian">Vegetarian</option>
                 <option value="Eggetarian">Eggetarian</option>
                 <option value="Vegan">Vegan</option>
+                <option value="Pescatarian">Pescatarian</option>
               </select>
             </div>
 
@@ -814,7 +899,11 @@ export default function HealthProfile() {
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               >
                 <option value="Maintain Muscle">Maintain Muscle</option>
+                <option value="Muscle Gain">Muscle Gain</option>
                 <option value="Lean Muscle Gain">Lean Muscle Gain</option>
+                <option value="Weight Loss">Weight Loss</option>
+                <option value="Weight Gain">Weight Gain</option>
+                <option value="Maintain Overall Health">Maintain Overall Health</option>
                 <option value="Improve Nutritional Balance">Improve Nutritional Balance</option>
                 <option value="Weight Management">Weight Management</option>
               </select>
@@ -853,10 +942,11 @@ export default function HealthProfile() {
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#176B38] to-[#1F7A43] hover:from-[#135A2E] hover:to-[#176B38] px-6 py-2.5 text-xs font-bold text-white shadow-md hover:shadow-lg transition-all"
+              disabled={isSaving}
+              className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#176B38] to-[#1F7A43] hover:from-[#135A2E] hover:to-[#176B38] px-6 py-2.5 text-xs font-bold text-white shadow-md hover:shadow-lg transition-all disabled:opacity-70 cursor-pointer"
             >
               <Save className="h-4 w-4" />
-              Save Profile
+              {isSaving ? 'Saving...' : 'Save Profile'}
             </button>
           </div>
         </form>
