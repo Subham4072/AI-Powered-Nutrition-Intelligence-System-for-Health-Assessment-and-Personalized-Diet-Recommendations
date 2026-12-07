@@ -18,21 +18,19 @@ import {
   TrendingUp,
   Award,
 } from 'lucide-react';
-import { USER_PROFILE } from '../data/mockData';
 import { useToast } from '../components/Toast';
-import { useUserProfile } from '../context/UserProfileContext';
-import { healthProfileAPI } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 
-function buildFormFromUser(user) {
+function buildFormFromUser(userProfile, authUser) {
   return {
-    name: user.name || USER_PROFILE.name,
-    age: user.age || USER_PROFILE.age,
-    gender: user.gender || USER_PROFILE.gender,
-    heightCm: user.heightCm || USER_PROFILE.heightCm,
-    weightKg: user.weightKg || USER_PROFILE.weightKg,
-    dietaryPreference: user.dietaryPreference || USER_PROFILE.dietaryPreference,
-    healthGoal: user.shortGoal || USER_PROFILE.shortGoal,
-    activityLevel: user.activityLevel || USER_PROFILE.activityLevel,
+    name: userProfile?.fullName || userProfile?.name || authUser?.full_name || '',
+    age: userProfile?.age ?? '',
+    gender: userProfile?.gender || 'Male',
+    heightCm: userProfile?.heightCm ?? '',
+    weightKg: userProfile?.weightKg ?? '',
+    dietaryPreference: userProfile?.dietaryPreference || 'Vegetarian',
+    healthGoal: userProfile?.healthGoal || 'Maintain Overall Health',
+    activityLevel: userProfile?.activityLevel || 'Moderately Active',
   };
 }
 
@@ -40,7 +38,7 @@ function buildFormFromUser(user) {
 /*                        CUSTOM 3D-STYLED HEALTH ICONS                       */
 /* -------------------------------------------------------------------------- */
 
-function AvatarIllustration({ name = 'Subham' }) {
+function AvatarIllustration({ name = 'Member' }) {
   return (
     <div className="relative flex items-center justify-center">
       {/* Soft glowing aura */}
@@ -310,16 +308,17 @@ function getBmiData(heightCm, weightKg) {
 /* -------------------------------------------------------------------------- */
 
 export default function HealthProfile() {
-  const { userProfile, updateUserProfile } = useUserProfile();
-  const [profile, setProfile] = useState(() => buildFormFromUser(userProfile));
+  const { user, profile: userProfile, updateProfile, refreshProfile } = useAuth();
+  const [profile, setProfile] = useState(() => buildFormFromUser(userProfile, user));
   const [isSaving, setIsSaving] = useState(false);
   const { showToast } = useToast();
 
   useEffect(() => {
-    setProfile(buildFormFromUser(userProfile));
-  }, [userProfile]);
+    setProfile(buildFormFromUser(userProfile, user));
+  }, [userProfile, user]);
 
-  const bmiData = getBmiData(profile.heightCm, profile.weightKg);
+  const bmiData = getBmiData(profile.heightCm || 170, profile.weightKg || 65);
+  const hasMeasurements = Boolean(profile.heightCm && profile.weightKg);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -330,54 +329,60 @@ export default function HealthProfile() {
     e.preventDefault();
     setIsSaving(true);
 
-    const updatedFrontend = {
-      name: profile.name.trim() || USER_PROFILE.name,
-      age: Number(profile.age) || USER_PROFILE.age,
-      gender: profile.gender,
-      heightCm: Number(profile.heightCm) || USER_PROFILE.heightCm,
-      weightKg: Number(profile.weightKg) || USER_PROFILE.weightKg,
-      dietaryPreference: profile.dietaryPreference,
-      shortGoal: profile.healthGoal,
-      activityLevel: profile.activityLevel,
-    };
-
     try {
-      await healthProfileAPI.update(userProfile.id || 'default', {
-        name: updatedFrontend.name,
-        age: updatedFrontend.age,
-        gender: updatedFrontend.gender,
-        height: updatedFrontend.heightCm,
+      await updateProfile({
+        name: profile.name.trim(),
+        age: Number(profile.age) || null,
+        gender: profile.gender,
+        height: Number(profile.heightCm) || null,
         height_unit: 'cm',
-        weight: updatedFrontend.weightKg,
+        weight: Number(profile.weightKg) || null,
         weight_unit: 'kg',
-        dietary_preference: updatedFrontend.dietaryPreference,
-        health_goal: updatedFrontend.shortGoal,
-        activity_level: updatedFrontend.activityLevel,
+        dietary_preference: profile.dietaryPreference,
+        health_goal: profile.healthGoal,
+        activity_level: profile.activityLevel,
       });
-    } catch {
-      // Keep local profile state updated even when backend server is offline
-    } finally {
-      updateUserProfile(updatedFrontend);
-      setIsSaving(false);
       showToast({
         title: 'Profile Updated',
-        message: `Saved personalized health profile settings for ${updatedFrontend.name}.`,
+        message: `Saved health profile settings for ${profile.name.trim()}.`,
         type: 'success',
       });
+    } catch (err) {
+      showToast({
+        title: 'Save Failed',
+        message: err.message || 'Could not update your health profile.',
+        type: 'error',
+      });
+    } finally {
+      setIsSaving(false);
     }
   };
 
-  const handleReset = () => {
-    setProfile(buildFormFromUser(USER_PROFILE));
-    showToast({
-      title: 'Profile Reset',
-      message: `Restored predefined default values for ${USER_PROFILE.name}.`,
-      type: 'info',
-    });
+  const handleReset = async () => {
+    try {
+      const reloaded = await refreshProfile();
+      setProfile(buildFormFromUser(reloaded, user));
+      showToast({
+        title: 'Profile Reloaded',
+        message: 'Restored your saved profile values from database.',
+        type: 'info',
+      });
+    } catch {
+      setProfile(buildFormFromUser(userProfile, user));
+    }
   };
 
   return (
     <div className="space-y-7">
+      {!hasMeasurements && (
+        <div className="rounded-2xl bg-[#DCFCE7]/55 border border-[#166534]/20 px-5 py-4 flex items-center gap-3 text-xs text-[#166534]">
+          <Info className="h-4.5 w-4.5 shrink-0" />
+          <span className="font-semibold">
+            Complete your health profile to get started. Add your age, height, and weight below and click Save Profile.
+          </span>
+        </div>
+      )}
+
       {/* ==================================================================== */}
       {/* 1. PROFILE HEADER SECTION WITH 3D AVATAR & QUICK HEALTH METRICS      */}
       {/* ==================================================================== */}
@@ -405,9 +410,9 @@ export default function HealthProfile() {
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-[#617268] font-medium mt-1 flex items-center gap-1.5 flex-wrap">
-                <span>{profile.age} yrs</span>
+                <span>{profile.age ? `${profile.age} yrs` : 'Age not set'}</span>
                 <span className="text-[#CBD5C8]">&bull;</span>
-                <span>{profile.gender}</span>
+                <span>{profile.gender || 'Gender not set'}</span>
                 <span className="text-[#CBD5C8]">&bull;</span>
                 <span className="text-[#176B38] font-semibold">{profile.dietaryPreference}</span>
               </p>

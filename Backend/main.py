@@ -2,21 +2,34 @@
 Vitanex AI API - FastAPI Application Entrypoint.
 
 Intelligent Nutrition & Health Backend API providing:
-- Health profile management
-- Symptom assessment questionnaires
-- Daily food diary tracking
-- Laboratory blood report intake & validation
-- Dietary recommendations & meal planning
+- Supabase Authentication (`/api/auth/*`)
+- Authenticated User Profiles & Onboarding (`/api/profile/*`, `/api/health-profile/*`)
+- User Dashboard Summary (`/api/dashboard/summary`)
+- Daily Food Diary Tracking (`/api/food-diary/*`)
+- Symptom Assessment Questionnaires (`/api/symptom-assessment/*`)
+- Laboratory Blood Report Intake & Validation (`/api/blood-reports/*`)
+- General Educational Nutrition Guide (`/api/recommendations`)
 """
 
 import os
+import sys
 import logging
+from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
-# Load environment configuration
-load_dotenv()
+# Ensure Backend directory is on sys.path whether started from root or Backend/
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+# Load environment configuration explicitly from Backend/.env
+ENV_PATH = BACKEND_DIR / ".env"
+if ENV_PATH.exists():
+    load_dotenv(dotenv_path=ENV_PATH)
+else:
+    load_dotenv()
 
 # Configure logging
 logging.basicConfig(
@@ -29,17 +42,15 @@ logger = logging.getLogger("vitanex.app")
 app = FastAPI(
     title="Vitanex AI API",
     description=(
-        "Backend REST API for Vitanex AI – Intelligent Nutrition & Health platform. "
-        "Integrates Supabase PostgreSQL database storage, dietary intelligence, "
-        "and extensible endpoints for future machine learning modules."
+        "Authenticated Multi-User Backend REST API for Vitanex AI – Intelligent Nutrition & Health platform. "
+        "Integrates Supabase Authentication, PostgreSQL Row Level Security, and Supabase Storage."
     ),
-    version="1.0.0",
+    version="2.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
 )
 
-# Configure CORS Middleware
-# Only permit local Vite frontend origins during development
+# Configure CORS Middleware for local Vite frontend
 cors_origins_env = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
 origins = [origin.strip() for origin in cors_origins_env.split(",") if origin.strip()]
 
@@ -53,7 +64,9 @@ app.add_middleware(
 
 # Import API Routers
 from routes.health import router as health_router
-from routes.health_profile import router as health_profile_router
+from routes.auth import router as auth_router
+from routes.health_profile import router as health_profile_router, profile_router
+from routes.dashboard import router as dashboard_router
 from routes.symptom_assessment import router as symptom_assessment_router
 from routes.food_diary import router as food_diary_router
 from routes.blood_reports import router as blood_reports_router
@@ -61,7 +74,10 @@ from routes.recommendations import router as recommendations_router
 
 # Register Routers under /api
 app.include_router(health_router, prefix="/api")
+app.include_router(auth_router, prefix="/api")
+app.include_router(profile_router, prefix="/api")
 app.include_router(health_profile_router, prefix="/api")
+app.include_router(dashboard_router, prefix="/api")
 app.include_router(symptom_assessment_router, prefix="/api")
 app.include_router(food_diary_router, prefix="/api")
 app.include_router(blood_reports_router, prefix="/api")
@@ -76,7 +92,7 @@ def read_root():
     return {
         "app": "Vitanex AI API",
         "description": "Intelligent Nutrition & Health Platform Backend",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "status": "healthy",
         "documentation": "/docs",
         "health_check": "/api/health",
@@ -88,5 +104,4 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", 8000))
     host = os.getenv("HOST", "127.0.0.1")
-    uvicorn.run("main:app", host=host, port=port, reload=True)
-
+    uvicorn.run("main:app", host=host, port=port, reload=True, app_dir=str(BACKEND_DIR))

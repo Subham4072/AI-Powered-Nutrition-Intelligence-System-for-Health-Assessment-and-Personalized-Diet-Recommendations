@@ -1,30 +1,23 @@
 """
-Personalized Recommendations API Routes.
+Authenticated Educational Recommendations API Routes.
 """
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends
 from services.recommendation_service import RecommendationService
+from utils.auth_deps import AuthenticatedUser, get_current_user
 from utils.helpers import standard_response
 
 router = APIRouter(prefix="/recommendations", tags=["Recommendations"])
 
 
-@router.get("", summary="Get Nutrition & Meal Plan Recommendations")
-def get_recommendations():
+@router.get("", summary="Get General Educational Nutrition Guidance")
+def get_recommendations(current_user: AuthenticatedUser = Depends(get_current_user)):
     """
-    Retrieve curated food options, sample meal plans, and nutrient pairing tips.
-    Structured for future integration with predictive machine learning algorithms.
+    Retrieve general educational food reference guides and user's profile context.
     """
-    try:
-        data = RecommendationService.get_recommendations()
-        return standard_response(
-            status="success",
-            message="Recommendations retrieved successfully",
-            data=data,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate recommendations: {str(exc)}",
-        )
-
+    data = RecommendationService.get_recommendations(current_user)
+    return standard_response(
+        status="success",
+        message="Educational nutrition guide retrieved successfully",
+        data=data,
+    )

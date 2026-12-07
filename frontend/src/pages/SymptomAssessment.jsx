@@ -7,35 +7,26 @@ import {
   Loader2,
   Database,
 } from 'lucide-react';
-import { SYMPTOM_QUESTIONS, USER_PROFILE } from '../data/mockData';
+import { SYMPTOM_QUESTIONS } from '../data/mockData';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { symptomAssessmentAPI } from '../services/api';
 import AssessmentHistory from '../components/AssessmentHistory';
 
-const DEMO_USER_ID = 'subham_demo_001';
-
-const INITIAL_ANSWERS = {
-  fatigue: 'Occasionally',
-  'hair-loss': 'None',
-  'skin-problems': 'None',
-  'muscle-weakness': 'Rarely',
-  'mood-changes': 'Never',
-  'sleep-problems': 'No issues',
-};
-
 export default function SymptomAssessment() {
-  const [answers, setAnswers] = useState(INITIAL_ANSWERS);
+  const { user, profile } = useAuth();
+  const [answers, setAnswers] = useState({});
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedData, setSubmittedData] = useState(null);
 
-  // Supabase Assessment History state
   const [assessments, setAssessments] = useState([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [historyError, setHistoryError] = useState(null);
 
   const { showToast } = useToast();
 
+  const displayName = profile?.fullName || user?.full_name || user?.email || 'Member';
   const answeredCount = Object.values(answers).filter(Boolean).length;
 
   // Load previously submitted assessments from FastAPI Backend
@@ -76,25 +67,20 @@ export default function SymptomAssessment() {
     setIsSubmitting(true);
 
     const assessmentPayload = {
-      demo_user_id: DEMO_USER_ID,
-      user_name: USER_PROFILE.name,
-      user_age: Number(USER_PROFILE.age) || null,
-      user_gender: USER_PROFILE.gender,
-      user_height: Number(USER_PROFILE.heightCm) || null,
-      user_weight: Number(USER_PROFILE.weightKg) || null,
+      user_name: displayName,
+      user_age: profile?.age ? Number(profile.age) : null,
+      user_gender: profile?.gender || null,
+      user_height: profile?.heightCm ? Number(profile.heightCm) : null,
+      user_weight: profile?.weightKg ? Number(profile.weightKg) : null,
       user_profile: {
-        name: USER_PROFILE.name,
-        age: USER_PROFILE.age,
-        gender: USER_PROFILE.gender,
-        heightCm: USER_PROFILE.heightCm,
-        weightKg: USER_PROFILE.weightKg,
-        goal: USER_PROFILE.goal,
-        shortGoal: USER_PROFILE.shortGoal,
-        dietaryPreference: USER_PROFILE.dietaryPreference,
-        activityLevel: USER_PROFILE.activityLevel,
-        waterIntakeLiters: USER_PROFILE.waterIntakeLiters,
-        waterTargetLiters: USER_PROFILE.waterTargetLiters,
-        balanceStatus: USER_PROFILE.balanceStatus,
+        name: displayName,
+        age: profile?.age || null,
+        gender: profile?.gender || null,
+        heightCm: profile?.heightCm || null,
+        weightKg: profile?.weightKg || null,
+        goal: profile?.healthGoal || null,
+        dietaryPreference: profile?.dietaryPreference || null,
+        activityLevel: profile?.activityLevel || null,
       },
       symptoms: SYMPTOM_QUESTIONS.map((q) => ({
         id: q.id,
@@ -104,7 +90,6 @@ export default function SymptomAssessment() {
         tags: q.tags || [],
       })),
       additional_notes: (notes || '').trim(),
-      created_at: new Date().toISOString(),
     };
 
     try {
@@ -184,9 +169,8 @@ export default function SymptomAssessment() {
               </div>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed max-w-2xl">
                 Select the option that best reflects your recent experience across six wellness
-                areas. Submissions are saved directly to your Supabase PostgreSQL database for demo
-                user <strong className="text-[#1E293B]">{USER_PROFILE.name}</strong> (
-                <code className="text-[#166534] font-semibold">{DEMO_USER_ID}</code>).
+                areas. Submissions are saved directly to your personal account for{' '}
+                <strong className="text-[#1E293B]">{displayName}</strong>.
               </p>
             </div>
           </div>
@@ -213,12 +197,10 @@ export default function SymptomAssessment() {
             </h3>
             <p className="mt-1 text-xs text-[#166534]/90 leading-relaxed">
               Your responses ({answeredCount} of {SYMPTOM_QUESTIONS.length} questions answered)
-              were saved directly to Supabase table <code className="font-semibold">symptom_assessments</code>
+              were saved securely to your account
               {submittedData.id ? (
                 <> with record ID <span className="font-mono font-semibold">{submittedData.id}</span></>
               ) : null}.
-              The profile snapshot for {USER_PROFILE.name} ({USER_PROFILE.age} yrs,{' '}
-              {USER_PROFILE.weightKg} kg, {USER_PROFILE.heightCm} cm) has been attached.
             </p>
           </div>
         </div>

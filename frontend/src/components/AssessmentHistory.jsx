@@ -74,8 +74,7 @@ export default function AssessmentHistory({
               </span>
             </div>
             <p className="text-xs text-[#617268] mt-0.5">
-              Previously submitted records for demo user{' '}
-              <strong className="text-[#202B25]">subham_demo_001</strong>
+              Previously submitted symptom assessment records linked to your account
             </p>
           </div>
         </div>
@@ -99,10 +98,7 @@ export default function AssessmentHistory({
             <RefreshCw className="h-6 w-6 animate-spin" />
           </div>
           <p className="text-sm font-bold text-[#202B25] font-display">
-            Loading previous assessments from Supabase...
-          </p>
-          <p className="text-xs text-[#617268] mt-1">
-            Querying table &ldquo;symptom_assessments&rdquo; where demo_user_id = subham_demo_001
+            Loading your previous assessments...
           </p>
         </div>
       )}
@@ -144,11 +140,11 @@ export default function AssessmentHistory({
           <div className="inline-flex items-center justify-center h-14 w-14 rounded-3xl bg-[#FAF8F0] border border-[#176B38]/15 text-[#617268] mb-3">
             <FileText className="h-7 w-7 text-[#176B38]" />
           </div>
-          <h4 className="text-base font-extrabold text-[#202B25] font-display">No Previous Assessments Found</h4>
+          <h4 className="text-base font-extrabold text-[#202B25] font-display">
+            No assessment history available.
+          </h4>
           <p className="text-xs text-[#617268] mt-1 max-w-md mx-auto leading-relaxed">
-            There are currently no saved assessments in Supabase for{' '}
-            <strong className="text-[#202B25]">subham_demo_001</strong>. Fill out the questionnaire
-            above and click &ldquo;Submit Assessment&rdquo; to store your first record.
+            Fill out the questionnaire above and click &ldquo;Submit Assessment&rdquo; to store your first record.
           </p>
         </div>
       )}
@@ -176,7 +172,7 @@ export default function AssessmentHistory({
                       ID: {assessment.id ? String(assessment.id).slice(0, 8) + '...' : `#${index + 1}`}
                     </span>
                     <span className="rounded-full bg-[#FAF8F0] border border-[#176B38]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#4D5E54]">
-                      User: {assessment.user_name || 'Subham'}
+                      User: {assessment.user_name || 'Member'}
                     </span>
                   </div>
 
@@ -267,27 +263,21 @@ export default function AssessmentHistory({
                   Associated Profile Snapshot
                 </h4>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs mt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs mt-2">
                 <div>
                   <span className="text-[#617268]">Name</span>
-                  <p className="font-bold text-[#202B25]">{selectedAssessment.user_name || 'Subham'}</p>
+                  <p className="font-bold text-[#202B25]">{selectedAssessment.user_name || 'Member'}</p>
                 </div>
                 <div>
                   <span className="text-[#617268]">Age / Gender</span>
                   <p className="font-bold text-[#202B25]">
-                    {selectedAssessment.user_age || 20} yrs / {selectedAssessment.user_gender || 'Male'}
+                    {selectedAssessment.user_age ? `${selectedAssessment.user_age} yrs` : '—'} / {selectedAssessment.user_gender || '—'}
                   </p>
                 </div>
                 <div>
                   <span className="text-[#617268]">Height / Weight</span>
                   <p className="font-bold text-[#202B25]">
-                    {selectedAssessment.user_height || 170} cm / {selectedAssessment.user_weight || 68} kg
-                  </p>
-                </div>
-                <div>
-                  <span className="text-[#617268]">Demo User ID</span>
-                  <p className="font-mono text-[11px] font-bold text-[#176B38] truncate">
-                    {selectedAssessment.demo_user_id}
+                    {selectedAssessment.user_height ? `${selectedAssessment.user_height} cm` : '—'} / {selectedAssessment.user_weight ? `${selectedAssessment.user_weight} kg` : '—'}
                   </p>
                 </div>
               </div>

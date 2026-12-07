@@ -4,6 +4,7 @@ import { Mail, ArrowLeft, Loader2, CheckCircle2 } from 'lucide-react';
 import AuthLayout from '../layouts/AuthLayout';
 import AuthInput from '../components/AuthInput';
 import { useToast } from '../components/Toast';
+import { authAPI } from '../services/api';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -42,20 +43,28 @@ export default function ForgotPassword() {
     return true;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validateForm()) return;
 
     setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
+    try {
+      await authAPI.forgotPassword(email.trim());
       setIsSubmitted(true);
       showToast({
-        title: 'Reset Link Sent (Preview)',
-        message: `Password reset instructions prepared for ${email.trim()}.`,
+        title: 'Reset Request Sent',
+        message: `If an account matches ${email.trim()}, reset instructions have been sent.`,
         type: 'success',
       });
-    }, 650);
+    } catch (err) {
+      showToast({
+        title: 'Request Failed',
+        message: err.message || 'Could not process password reset request.',
+        type: 'error',
+      });
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (

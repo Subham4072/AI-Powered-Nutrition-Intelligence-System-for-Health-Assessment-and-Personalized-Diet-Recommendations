@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { User, Mail, Loader2, ArrowRight } from 'lucide-react';
+import { User, Mail, Loader2, ArrowRight, CheckCircle2 } from 'lucide-react';
 import AuthLayout from '../layouts/AuthLayout';
 import AuthInput from '../components/AuthInput';
 import PasswordInput from '../components/PasswordInput';
 import GoogleAuthButton from '../components/GoogleAuthButton';
 import { useToast } from '../components/Toast';
-import { useUserProfile } from '../context/UserProfileContext';
+import { useAuth } from '../context/AuthContext';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -18,10 +18,11 @@ export default function Signup() {
   const [agreedTerms, setAgreedTerms] = useState(false);
   const [errors, setErrors] = useState({});
   const [isLoading, setIsLoading] = useState(false);
+  const [verificationPendingEmail, setVerificationPendingEmail] = useState('');
 
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { beginOnboarding } = useUserProfile();
+  const { signup } = useAuth();
 
   const validateForm = () => {
     const nextErrors = {};
@@ -69,24 +70,42 @@ export default function Signup() {
     return true;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validateForm()) return;
 
     setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      beginOnboarding({
+    try {
+      const result = await signup({
         fullName: fullName.trim(),
         email: email.trim(),
+        password,
       });
+
+      if (result?.requires_email_verification) {
+        setVerificationPendingEmail(email.trim());
+        showToast({
+          title: 'Verification Email Sent',
+          message: 'Please check your inbox and verify your email before signing in.',
+          type: 'success',
+        });
+      } else {
+        showToast({
+          title: 'Account Created',
+          message: `Welcome to Vitanex AI, ${fullName.trim()}! Let's set up your health profile.`,
+          type: 'success',
+        });
+        navigate('/profile-setup', { replace: true });
+      }
+    } catch (err) {
       showToast({
-        title: 'Account Created',
-        message: `Welcome to Vitanex AI, ${fullName.trim()}! Let's complete your health profile.`,
-        type: 'success',
+        title: 'Registration Failed',
+        message: err.message || 'Could not create your account.',
+        type: 'error',
       });
-      navigate('/profile-setup');
-    }, 700);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleGoogleSignup = () => {
@@ -96,6 +115,39 @@ export default function Signup() {
       type: 'info',
     });
   };
+
+  if (verificationPendingEmail) {
+    return (
+      <AuthLayout
+        heading="Verify Your Email"
+        subtitle="One quick step before personalizing your nutrition journey."
+      >
+        <div className="space-y-5">
+          <div className="rounded-2xl bg-[#DCFCE7]/55 border border-[#166534]/15 p-5 flex items-start gap-3.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#166534] text-white">
+              <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-[#1E293B]">Check your inbox</h2>
+              <p className="mt-1 text-xs text-[#64748B] leading-relaxed">
+                We sent a confirmation link to{' '}
+                <strong className="text-[#1E293B]">{verificationPendingEmail}</strong>. After verifying
+                your email, sign in to complete your Vitanex AI profile setup.
+              </p>
+            </div>
+          </div>
+
+          <Link
+            to="/login"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] hover:bg-[#14532D] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-all"
+          >
+            <span>Proceed to Sign In</span>
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </Link>
+        </div>
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout
@@ -113,7 +165,7 @@ export default function Signup() {
             setFullName(e.target.value);
             if (errors.fullName) setErrors((prev) => ({ ...prev, fullName: '' }));
           }}
-          placeholder="Subham Sharma"
+          placeholder="Your full name"
           icon={User}
           error={errors.fullName}
           autoComplete="name"
@@ -277,4 +329,3 @@ export default function Signup() {
     </AuthLayout>
   );
 }
-

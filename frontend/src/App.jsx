@@ -1,7 +1,12 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { ToastProvider } from './components/Toast';
-import { UserProfileProvider } from './context/UserProfileContext';
+import { AuthProvider } from './context/AuthContext';
+import {
+  ProtectedRoute,
+  OnboardingRoute,
+  PublicAuthRoute,
+} from './components/ProtectedRoute';
 import { healthAPI } from './services/api';
 import DashboardLayout from './layouts/DashboardLayout';
 import Dashboard from './pages/Dashboard';
@@ -17,11 +22,10 @@ import ProfileSetup from './pages/ProfileSetup';
 
 export default function App() {
   useEffect(() => {
-    // Backend connectivity check for FastAPI on startup
     healthAPI
       .check()
       .then((data) => {
-        console.log('[Vitanex AI API] Backend connected successfully:', data);
+        console.log('[Vitanex AI API] Backend connected:', data);
       })
       .catch((err) => {
         console.warn('[Vitanex AI API] Backend connectivity check:', err.message);
@@ -30,29 +34,39 @@ export default function App() {
 
   return (
     <ToastProvider>
-      <UserProfileProvider>
+      <AuthProvider>
         <BrowserRouter>
           <Routes>
-            {/* Authentication & Onboarding Routes */}
-            <Route path="/login" element={<Login />} />
-            <Route path="/signup" element={<Signup />} />
-            <Route path="/forgot-password" element={<ForgotPassword />} />
-            <Route path="/profile-setup" element={<ProfileSetup />} />
-
-            {/* Main Application Dashboard Layout Routes */}
-            <Route element={<DashboardLayout />}>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/health-profile" element={<HealthProfile />} />
-              <Route path="/food-diary" element={<FoodDiary />} />
-              <Route path="/symptom-assessment" element={<SymptomAssessment />} />
-              <Route path="/blood-reports" element={<BloodReports />} />
-              <Route path="/recommendations" element={<Recommendations />} />
-              <Route path="*" element={<Navigate to="/" replace />} />
+            {/* Public Authentication Routes (Redirect if already authenticated) */}
+            <Route element={<PublicAuthRoute />}>
+              <Route path="/login" element={<Login />} />
+              <Route path="/signup" element={<Signup />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
             </Route>
+
+            {/* Onboarding Route (Requires authentication & incomplete profile) */}
+            <Route element={<OnboardingRoute />}>
+              <Route path="/profile-setup" element={<ProfileSetup />} />
+            </Route>
+
+            {/* Protected Application Routes (Requires authentication & completed profile) */}
+            <Route element={<ProtectedRoute />}>
+              <Route element={<DashboardLayout />}>
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/health-profile" element={<HealthProfile />} />
+                <Route path="/food-diary" element={<FoodDiary />} />
+                <Route path="/symptom-assessment" element={<SymptomAssessment />} />
+                <Route path="/blood-reports" element={<BloodReports />} />
+                <Route path="/recommendations" element={<Recommendations />} />
+              </Route>
+            </Route>
+
+            {/* Root & Fallback Route */}
+            <Route path="/" element={<Navigate to="/dashboard" replace />} />
+            <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
         </BrowserRouter>
-      </UserProfileProvider>
+      </AuthProvider>
     </ToastProvider>
   );
 }
-

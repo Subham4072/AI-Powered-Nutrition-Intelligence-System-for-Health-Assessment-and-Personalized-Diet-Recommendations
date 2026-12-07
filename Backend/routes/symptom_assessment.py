@@ -1,103 +1,76 @@
 """
-Symptom Assessment API Routes.
+Authenticated Symptom Assessment API Routes.
 """
 
-from typing import Optional
-from fastapi import APIRouter, HTTPException, status
-from schemas.symptom_assessment import (
-    SymptomAssessmentCreate,
-    SymptomAssessmentResponse,
-)
+from fastapi import APIRouter, Depends, HTTPException, status
+from schemas.symptom_assessment import SymptomAssessmentCreate
 from services.symptom_service import SymptomService
+from utils.auth_deps import AuthenticatedUser, get_current_user
 from utils.helpers import standard_response
 
 router = APIRouter(prefix="/symptom-assessment", tags=["Symptom Assessment"])
 
 
 @router.post("", summary="Submit Symptom Assessment Questionnaire", status_code=status.HTTP_201_CREATED)
-def submit_symptom_assessment(payload: SymptomAssessmentCreate):
+def submit_symptom_assessment(
+    payload: SymptomAssessmentCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Submit completed symptom questionnaire for lifestyle review and storage.
-    NOTE: This records questionnaire responses; it does NOT provide clinical diagnosis.
+    Submit completed symptom questionnaire for lifestyle review and storage under `current_user.id`.
     """
-    try:
-        saved_record = SymptomService.create_assessment(payload.model_dump())
-        return standard_response(
-            status="success",
-            message="Symptom assessment saved successfully",
-            data=saved_record,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to record symptom assessment: {str(exc)}",
-        )
+    saved_record = SymptomService.create_assessment(payload.model_dump(), current_user)
+    return standard_response(
+        status="success",
+        message="Symptom assessment saved successfully",
+        data=saved_record,
+    )
 
 
-@router.get("", summary="List Historical Symptom Assessments")
-def list_symptom_assessments():
+@router.get("", summary="List Authenticated User's Symptom Assessments")
+def list_symptom_assessments(current_user: AuthenticatedUser = Depends(get_current_user)):
     """
-    Retrieve previous symptom assessment submissions for the demonstration user.
+    Retrieve previous symptom assessment submissions belonging to the authenticated user.
     """
-    try:
-        records = SymptomService.get_assessments()
-        return standard_response(
-            status="success",
-            message=f"Retrieved {len(records)} symptom assessments",
-            data=records,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch symptom assessments: {str(exc)}",
-        )
+    records = SymptomService.get_assessments(current_user)
+    return standard_response(
+        status="success",
+        message=f"Retrieved {len(records)} symptom assessments",
+        data=records,
+    )
 
 
 @router.get("/{assessment_id}", summary="Get Specific Assessment by ID")
-def get_symptom_assessment(assessment_id: str):
+def get_symptom_assessment(
+    assessment_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Retrieve a specific symptom assessment record by its unique ID.
+    Retrieve a specific symptom assessment record owned by the authenticated user.
     """
-    try:
-        record = SymptomService.get_assessment_by_id(assessment_id)
-        if not record:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Symptom assessment '{assessment_id}' not found",
-            )
-        return standard_response(
-            status="success",
-            message="Assessment retrieved successfully",
-            data=record,
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
+    record = SymptomService.get_assessment_by_id(assessment_id, current_user)
+    if not record:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to retrieve assessment: {str(exc)}",
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Symptom assessment '{assessment_id}' not found",
         )
+    return standard_response(
+        status="success",
+        message="Assessment retrieved successfully",
+        data=record,
+    )
 
 
 @router.delete("/{assessment_id}", summary="Delete Symptom Assessment Record")
-def delete_symptom_assessment(assessment_id: str):
+def delete_symptom_assessment(
+    assessment_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Delete a specific symptom assessment record from Supabase by ID.
+    Delete a specific symptom assessment owned by the authenticated user.
     """
-    try:
-        SymptomService.delete_assessment(assessment_id)
-        return standard_response(
-            status="success",
-            message=f"Symptom assessment '{assessment_id}' deleted successfully",
-        )
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete assessment: {str(exc)}",
-        )
+    SymptomService.delete_assessment(assessment_id, current_user)
+    return standard_response(
+        status="success",
+        message="Symptom assessment deleted successfully",
+    )

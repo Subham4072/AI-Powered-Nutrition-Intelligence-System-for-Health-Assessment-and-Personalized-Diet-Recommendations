@@ -1,17 +1,16 @@
 /**
- * Vitanex AI - Centralized Backend API Client Service
+ * Vitanex AI - Centralized Authenticated Backend API Client Service
  *
- * Provides a robust, reusable communication layer between the React frontend
- * and the FastAPI backend.
- *
- * Features:
- * - Configurable base URL via VITE_API_BASE_URL
- * - Unified error handling (Network errors, HTTP errors, JSON parsing)
- * - Automatic Content-Type headers for JSON and multipart/form-data
- * - Modular API methods for Health Profile, Symptoms, Food Diary, Reports, and Recommendations
+ * All database and authentication operations communicate exclusively with FastAPI.
+ * Uses HttpOnly cookie credentials (`credentials: 'include'`) paired with automatic
+ * token refresh on 401 responses.
  */
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000';
+// In Vite dev mode, relative paths route through Vite's `/api` proxy to FastAPI
+// so SameSite=Lax HttpOnly cookies work seamlessly across localhost:5173 and 127.0.0.1:5173.
+const API_BASE_URL = import.meta.env.DEV
+  ? ''
+  : (import.meta.env.VITE_API_BASE_URL || 'http://127.0.0.1:8000');
 
 export class ApiError extends Error {
   constructor(message, status = 500, detail = null) {
@@ -22,17 +21,34 @@ export class ApiError extends Error {
   }
 }
 
+let refreshPromise = null;
+
+async function attemptSessionRefresh() {
+  if (!refreshPromise) {
+    refreshPromise = fetch(`${API_BASE_URL}/api/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+    })
+      .then((res) => res.ok)
+      .catch(() => false)
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
 /**
- * Core HTTP Request Wrapper
+ * Core HTTP Request Wrapper with HttpOnly cookie credentials & 401 refresh handling
  */
-async function request(endpoint, options = {}) {
+async function request(endpoint, options = {}, retryOn401 = true) {
   const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
 
   const headers = {
     ...options.headers,
   };
 
-  // Only set application/json if body is NOT FormData
   if (!(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
@@ -40,12 +56,26 @@ async function request(endpoint, options = {}) {
   const config = {
     ...options,
     headers,
+    credentials: 'include',
   };
 
   try {
     const response = await fetch(url, config);
 
-    // Handle non-JSON or empty responses gracefully
+    // Attempt transparent session refresh on expired access token (excluding auth endpoints)
+    const isAuthRoute =
+      endpoint.startsWith('/api/auth/login') ||
+      endpoint.startsWith('/api/auth/signup') ||
+      endpoint.startsWith('/api/auth/refresh');
+
+    if (response.status === 401 && retryOn401 && !isAuthRoute) {
+      const refreshed = await attemptSessionRefresh();
+      if (refreshed) {
+        return request(endpoint, options, false);
+      }
+      window.dispatchEvent(new CustomEvent('vitanex:unauthorized'));
+    }
+
     let data = null;
     const contentType = response.headers.get('content-type');
     if (contentType && contentType.includes('application/json')) {
@@ -67,19 +97,15 @@ async function request(endpoint, options = {}) {
       throw error;
     }
 
-    // Network failures (backend offline, CORS failure, DNS error)
     console.error(`[API Client Network Error] Request to ${url} failed:`, error);
     throw new ApiError(
-      `Cannot connect to Vitanex AI Backend (${API_BASE_URL}). Please verify FastAPI server is running.`,
+      'Cannot connect to Vitanex AI Backend. Please verify the FastAPI server is running.',
       0,
       { originalError: error.message }
     );
   }
 }
 
-/**
- * Standard HTTP Methods
- */
 export const api = {
   get: (endpoint, params = null) => {
     let url = endpoint;
@@ -94,10 +120,10 @@ export const api = {
     return request(url, { method: 'GET' });
   },
 
-  post: (endpoint, data) => {
+  post: (endpoint, data = null) => {
     return request(endpoint, {
       method: 'POST',
-      body: JSON.stringify(data),
+      body: data !== null ? JSON.stringify(data) : undefined,
     });
   },
 
@@ -124,25 +150,35 @@ export const api = {
 /*                         FEATURE-SPECIFIC API CLIENTS                       */
 /* ========================================================================== */
 
-/**
- * Backend Connectivity & Health Check
- */
 export const healthAPI = {
   check: () => api.get('/api/health'),
 };
 
-/**
- * Health Profile API
- */
+export const authAPI = {
+  signup: (payload) => api.post('/api/auth/signup', payload),
+  login: (payload) => api.post('/api/auth/login', payload),
+  logout: () => api.post('/api/auth/logout'),
+  me: () => api.get('/api/auth/me'),
+  refresh: () => api.post('/api/auth/refresh'),
+  forgotPassword: (email) => api.post('/api/auth/forgot-password', { email }),
+};
+
+export const profileAPI = {
+  getMe: () => api.get('/api/profile/me'),
+  setup: (profileData) => api.post('/api/profile/setup', profileData),
+  updateMe: (profileData) => api.put('/api/profile/me', profileData),
+};
+
 export const healthProfileAPI = {
   get: () => api.get('/api/health-profile'),
   create: (profileData) => api.post('/api/health-profile', profileData),
   update: (profileId, profileData) => api.put(`/api/health-profile/${profileId}`, profileData),
 };
 
-/**
- * Symptom Assessment API
- */
+export const dashboardAPI = {
+  getSummary: (dateStr) => api.get('/api/dashboard/summary', dateStr ? { date: dateStr } : null),
+};
+
 export const symptomAssessmentAPI = {
   submit: (assessmentData) => api.post('/api/symptom-assessment', assessmentData),
   list: () => api.get('/api/symptom-assessment'),
@@ -150,9 +186,6 @@ export const symptomAssessmentAPI = {
   delete: (id) => api.delete(`/api/symptom-assessment/${id}`),
 };
 
-/**
- * Food Diary API
- */
 export const foodDiaryAPI = {
   getDaily: (dateStr) => api.get('/api/food-diary', dateStr ? { date: dateStr } : null),
   addEntry: (entryData) => api.post('/api/food-diary', entryData),
@@ -160,9 +193,6 @@ export const foodDiaryAPI = {
   deleteEntry: (id) => api.delete(`/api/food-diary/${id}`),
 };
 
-/**
- * Blood Reports API
- */
 export const bloodReportsAPI = {
   list: () => api.get('/api/blood-reports'),
   uploadFile: (file) => {
@@ -176,12 +206,8 @@ export const bloodReportsAPI = {
   getFileUrl: (path) => api.get('/api/blood-reports/file-url', { path }),
 };
 
-/**
- * Recommendations API
- */
 export const recommendationsAPI = {
   get: () => api.get('/api/recommendations'),
 };
 
 export default api;
-

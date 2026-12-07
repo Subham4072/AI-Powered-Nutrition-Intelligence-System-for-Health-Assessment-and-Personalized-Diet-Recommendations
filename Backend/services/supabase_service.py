@@ -1,27 +1,21 @@
 """
-Supabase PostgreSQL Database Client Service for Vitanex AI Backend.
+Supabase PostgreSQL & Authentication Client Service for Vitanex AI Backend.
 
-Provides a unified, reusable Supabase client instance using environment credentials.
-Handles robust path resolution for .env, key validation, graceful fallbacks,
-and centralized error logging.
-
-SECURITY NOTE:
-- The SUPABASE_SERVICE_ROLE_KEY is used exclusively server-side in FastAPI and
-  MUST NEVER be exposed to client-side code or public repositories.
-- While the application currently operates in demonstration prototype mode without
-  individual user authentication, operations use a configurable DEMO_USER_ID.
-  This does NOT constitute multi-tenant user isolation. Once authentication
-  (e.g., Supabase Auth JWTs) is introduced, user IDs should be derived
-  directly from verified authorization tokens.
+Provides:
+- `get_supabase_client()` for stateless Supabase Auth operations (`sign_up`, `sign_in`, `get_user`).
+- `get_authed_supabase_client(access_token)` creating an isolated, per-request Supabase
+  client carrying the authenticated user's verified JWT so PostgreSQL Row Level Security
+  (auth.uid()) is strictly enforced on every query and storage operation.
 """
 
 import os
 import logging
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Dict, Any
 from dotenv import load_dotenv
+from supabase import create_client, Client, ClientOptions
 
-# Ensure backend/.env is reliably found regardless of invocation directory
+# Ensure Backend/.env is reliably loaded regardless of working directory
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 ENV_PATH = BACKEND_DIR / ".env"
 if ENV_PATH.exists():
@@ -31,78 +25,82 @@ else:
 
 logger = logging.getLogger("vitanex.supabase")
 
-_supabase_client = None
+_auth_client: Client | None = None
 
 
-def get_demo_user_id() -> str:
-    """Return the currently configured demonstration user identifier."""
-    return os.getenv("DEMO_USER_ID", "subham_demo_001").strip()
-
-
-def get_supabase_client():
-    """
-    Returns a singleton Supabase Client instance.
-    Uses SUPABASE_SERVICE_ROLE_KEY if provided, or gracefully falls back
-    to SUPABASE_ANON_KEY for prototype querying.
-    """
-    global _supabase_client
-    if _supabase_client is not None:
-        return _supabase_client
-
+def _get_credentials() -> tuple[str, str]:
     supabase_url = os.getenv("SUPABASE_URL", "").strip()
-    service_role_key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-    anon_key = os.getenv("SUPABASE_ANON_KEY", "").strip()
+    supabase_key = (
+        os.getenv("SUPABASE_KEY", "").strip()
+        or os.getenv("SUPABASE_ANON_KEY", "").strip()
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    )
+    return supabase_url, supabase_key
 
-    if not supabase_url:
+
+def get_supabase_client() -> Client | None:
+    """
+    Returns a singleton Supabase client configured with the project URL and API key
+    for authentication & health checks. Never stores user session state globally.
+    """
+    global _auth_client
+    if _auth_client is not None:
+        return _auth_client
+
+    supabase_url, api_key = _get_credentials()
+
+    if not supabase_url or not api_key:
         logger.error(
-            "[Supabase] SUPABASE_URL is not set in backend/.env. "
-            "Please configure your Supabase Project URL."
+            "[Supabase] Missing SUPABASE_URL or SUPABASE_KEY in Backend/.env."
         )
         return None
-
-    api_key = service_role_key or anon_key
-    if not api_key:
-        logger.error(
-            "[Supabase] Neither SUPABASE_SERVICE_ROLE_KEY nor SUPABASE_ANON_KEY is configured in backend/.env."
-        )
-        return None
-
-    if not service_role_key and anon_key:
-        logger.info(
-            "[Supabase] Running with SUPABASE_ANON_KEY fallback. "
-            "To bypass client Row Level Security in server operations, "
-            "provide SUPABASE_SERVICE_ROLE_KEY in backend/.env."
-        )
 
     try:
-        from supabase import create_client, Client
-
-        _supabase_client = create_client(supabase_url, api_key)
-        logger.info(f"[Supabase] Connected to {supabase_url}")
-        return _supabase_client
+        opts = ClientOptions(auto_refresh_token=False, persist_session=False)
+        _auth_client = create_client(supabase_url, api_key, options=opts)
+        logger.info(f"[Supabase] Initialized cloud client for {supabase_url}")
+        return _auth_client
     except Exception as exc:
-        logger.error(f"[Supabase] Failed to initialize Supabase client: {exc}")
+        logger.error(f"[Supabase] Client initialization failed: {exc}")
         return None
+
+
+def get_authed_supabase_client(access_token: str) -> Client:
+    """
+    Create a per-request Supabase client authenticated with the verified user's JWT.
+    This guarantees:
+    1. Zero shared mutable session state across concurrent user requests.
+    2. PostgreSQL Row Level Security (`auth.uid()`) is actively enforced by Supabase.
+    """
+    supabase_url, api_key = _get_credentials()
+
+    if not supabase_url or not api_key:
+        raise RuntimeError("SUPABASE_URL or SUPABASE_KEY is not configured in Backend/.env.")
+
+    opts = ClientOptions(
+        headers={"Authorization": f"Bearer {access_token}"},
+        auto_refresh_token=False,
+        persist_session=False,
+    )
+    return create_client(supabase_url, api_key, options=opts)
 
 
 def test_supabase_connectivity() -> Dict[str, Any]:
     """
-    Test connectivity to the Supabase database.
-    Performs a lightweight query against public.blood_reports or public.symptom_assessments.
+    Lightweight connectivity check against Supabase REST endpoint.
     """
     client = get_supabase_client()
     if not client:
         return {
             "connected": False,
-            "error": "Supabase client could not be initialized. Check SUPABASE_URL and API keys in backend/.env.",
+            "error": "Supabase client could not be initialized. Check SUPABASE_URL and SUPABASE_KEY in Backend/.env.",
         }
 
     try:
-        # Test query
         res = client.from_("blood_reports").select("id").limit(1).execute()
         return {
             "connected": True,
-            "message": "Successfully connected to Supabase PostgreSQL.",
+            "message": "Successfully connected to Supabase Cloud PostgreSQL.",
             "data_sample_count": len(res.data) if res.data else 0,
         }
     except Exception as exc:
@@ -111,12 +109,10 @@ def test_supabase_connectivity() -> Dict[str, Any]:
             return {
                 "connected": False,
                 "error": (
-                    f"DNS resolution failure ([Errno 11001]). Could not resolve Supabase project hostname. "
-                    f"Verify that your machine has active internet connectivity and that the project URL "
-                    f"'{os.getenv('SUPABASE_URL')}' is active and not paused in Supabase."
+                    "DNS resolution failure ([Errno 11001]). Could not resolve Supabase project hostname."
                 ),
             }
         return {
             "connected": False,
-            "error": f"Database query failed: {err_msg}",
+            "error": f"Database connectivity check failed: {err_msg}",
         }

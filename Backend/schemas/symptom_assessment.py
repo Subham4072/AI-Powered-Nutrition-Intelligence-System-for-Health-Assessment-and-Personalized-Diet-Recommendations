@@ -31,7 +31,7 @@ class SymptomAssessmentCreate(BaseModel):
 
 class SymptomAssessmentResponse(BaseModel):
     id: Optional[str] = None
-    demo_user_id: str
+    user_id: Optional[str] = None
     user_name: Optional[str] = None
     user_age: Optional[int] = None
     user_gender: Optional[str] = None

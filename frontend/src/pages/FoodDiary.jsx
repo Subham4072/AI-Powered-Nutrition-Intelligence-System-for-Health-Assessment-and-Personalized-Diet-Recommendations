@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Plus,
   Calendar,
@@ -12,10 +12,13 @@ import {
   Moon,
   Trash2,
   Sparkles,
+  Loader2,
+  UtensilsCrossed,
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import ProgressBar from '../components/ProgressBar';
-import { INITIAL_FOOD_DIARY, NUTRITION_TARGETS } from '../data/mockData';
+import { useAuth } from '../context/AuthContext';
+import { foodDiaryAPI } from '../services/api';
 import { useToast } from '../components/Toast';
 
 const MEAL_ICONS = {
@@ -37,26 +40,60 @@ const EMPTY_FORM = {
 
 export default function FoodDiary() {
   const todayIso = new Date().toISOString().split('T')[0];
-  const [selectedDate, setSelectedDate] = useState(todayIso);
-  const [meals, setMeals] = useState(INITIAL_FOOD_DIARY);
-  const [isModalOpen, setIsModalOpen] = useState(false);
-  const [formData, setFormData] = useState(EMPTY_FORM);
+  const { profile } = useAuth();
   const { showToast } = useToast();
 
-  const totals = useMemo(() => {
-    return meals.reduce(
-      (acc, mealGroup) => {
-        mealGroup.items.forEach((item) => {
-          acc.calories += Number(item.calories) || 0;
-          acc.protein += Number(item.protein) || 0;
-          acc.carbs += Number(item.carbs) || 0;
-          acc.fat += Number(item.fat) || 0;
-        });
-        return acc;
-      },
-      { calories: 0, protein: 0, carbs: 0, fat: 0 }
-    );
-  }, [meals]);
+  const [selectedDate, setSelectedDate] = useState(todayIso);
+  const [meals, setMeals] = useState([]);
+  const [totals, setTotals] = useState({ calories: 0, protein: 0, carbohydrates: 0, fat: 0 });
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState(null);
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [formData, setFormData] = useState(EMPTY_FORM);
+
+  // Derive reference targets from user's profile weight/goal
+  const targets = useMemo(() => {
+    const w = Number(profile?.weightKg) || 0;
+    const goal = (profile?.healthGoal || '').toLowerCase();
+    if (w <= 0) {
+      return { calories: 2000, protein: 100, carbs: 250, fat: 65 };
+    }
+    const baseCal = Math.round(w * 30);
+    const calories = goal.includes('loss')
+      ? Math.max(1400, baseCal - 350)
+      : goal.includes('gain')
+      ? baseCal + 350
+      : baseCal;
+    const protein = Math.round(w * 1.6);
+    const fat = Math.round((calories * 0.25) / 9);
+    const carbs = Math.max(50, Math.round((calories - (protein * 4 + fat * 9)) / 4));
+    return { calories, protein, carbs, fat };
+  }, [profile]);
+
+  const loadDiary = useCallback(async (dateStr) => {
+    setIsLoading(true);
+    try {
+      const res = await foodDiaryAPI.getDaily(dateStr);
+      const data = res?.data;
+      setMeals(data?.meals || []);
+      setTotals(data?.totals || { calories: 0, protein: 0, carbohydrates: 0, fat: 0 });
+    } catch (err) {
+      showToast({
+        title: 'Unable to Load Food Diary',
+        message: err.message || 'Could not fetch saved meal entries.',
+        type: 'error',
+      });
+      setMeals([]);
+      setTotals({ calories: 0, protein: 0, carbohydrates: 0, fat: 0 });
+    } finally {
+      setIsLoading(false);
+    }
+  }, [showToast]);
+
+  useEffect(() => {
+    loadDiary(selectedDate);
+  }, [selectedDate, loadDiary]);
 
   const handleOpenModal = (defaultMeal = 'Breakfast') => {
     setFormData({ ...EMPTY_FORM, meal: defaultMeal });
@@ -68,51 +105,67 @@ export default function FoodDiary() {
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleAddFood = (e) => {
+  const handleAddFood = async (e) => {
     e.preventDefault();
     if (!formData.name.trim()) return;
 
-    const newItem = {
-      id: `custom-${Date.now()}`,
-      name: formData.name.trim(),
+    setIsSaving(true);
+    const payload = {
+      food_name: formData.name.trim(),
+      meal_type: formData.meal,
+      meal_category: formData.meal,
       serving: formData.serving.trim() || '1 serving',
       calories: Number(formData.calories) || 0,
       protein: Number(formData.protein) || 0,
-      carbs: Number(formData.carbs) || 0,
+      carbohydrates: Number(formData.carbs) || 0,
       fat: Number(formData.fat) || 0,
+      consumed_at: selectedDate,
+      consumption_date: selectedDate,
     };
 
-    setMeals((prev) =>
-      prev.map((group) =>
-        group.meal === formData.meal
-          ? { ...group, items: [...group.items, newItem] }
-          : group
-      )
-    );
-
-    setIsModalOpen(false);
-    setFormData(EMPTY_FORM);
-    showToast({
-      title: 'Food Added to Diary',
-      message: `${newItem.name} (${newItem.calories} kcal) added to ${formData.meal}.`,
-      type: 'success',
-    });
+    try {
+      await foodDiaryAPI.addEntry(payload);
+      setIsModalOpen(false);
+      setFormData(EMPTY_FORM);
+      showToast({
+        title: 'Food Added to Diary',
+        message: `${payload.food_name} (${payload.calories} kcal) saved to ${payload.meal_type}.`,
+        type: 'success',
+      });
+      await loadDiary(selectedDate);
+    } catch (err) {
+      showToast({
+        title: 'Save Failed',
+        message: err.message || 'Could not save food entry.',
+        type: 'error',
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleRemoveFood = (mealId, itemId, itemName) => {
-    setMeals((prev) =>
-      prev.map((group) =>
-        group.id === mealId
-          ? { ...group, items: group.items.filter((item) => item.id !== itemId) }
-          : group
-      )
-    );
-    showToast({
-      title: 'Entry Removed',
-      message: `Removed ${itemName} from your diary.`,
-      type: 'info',
-    });
+  const handleRemoveFood = async (itemId, itemName) => {
+    setDeletingId(itemId);
+    try {
+      await foodDiaryAPI.deleteEntry(itemId);
+      showToast({
+        title: 'Entry Removed',
+        message: `Removed ${itemName} from your diary.`,
+        type: 'info',
+      });
+      await loadDiary(selectedDate);
+    } catch (err) {
+      showToast({
+        title: 'Delete Failed',
+        message: err.message || 'Could not remove food entry.',
+        type: 'error',
+      });
+    } finally {
+      setDeletingId(null);
+    }
   };
+
+  const hasEntries = meals.some((g) => g.items && g.items.length > 0);
 
   return (
     <div className="space-y-7">
@@ -121,11 +174,11 @@ export default function FoodDiary() {
         <div>
           <div className="inline-flex items-center gap-1.5 rounded-full bg-[#DDF5D9] px-3 py-0.5 text-xs font-bold text-[#176B38] border border-[#176B38]/15 mb-2">
             <Sparkles className="h-3 w-3" />
-            <span>Daily Log</span>
+            <span>Personal Daily Log</span>
           </div>
           <h2 className="text-xl font-extrabold text-[#202B25] font-display">Daily Meal Log</h2>
           <p className="text-xs text-[#617268] mt-0.5">
-            Track daily natural food entries, calories, and macronutrient totals
+            Track your meals, calories, and macronutrient totals for {selectedDate}
           </p>
         </div>
 
@@ -135,14 +188,7 @@ export default function FoodDiary() {
             <input
               type="date"
               value={selectedDate}
-              onChange={(e) => {
-                setSelectedDate(e.target.value);
-                showToast({
-                  title: 'Date Changed (Preview)',
-                  message: `Viewing sample diary entries for ${e.target.value}.`,
-                  type: 'info',
-                });
-              }}
+              onChange={(e) => setSelectedDate(e.target.value)}
               className="bg-transparent text-xs font-bold text-[#202B25] focus:outline-none"
               aria-label="Select food diary date"
             />
@@ -151,7 +197,7 @@ export default function FoodDiary() {
           <button
             type="button"
             onClick={() => handleOpenModal('Breakfast')}
-            className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#176B38] to-[#1F7A43] hover:from-[#135A2E] hover:to-[#176B38] px-5 py-2.5 text-xs font-bold text-white shadow-md hover:shadow-lg transition-all"
+            className="inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-[#176B38] to-[#1F7A43] hover:from-[#135A2E] hover:to-[#176B38] px-5 py-2.5 text-xs font-bold text-white shadow-md hover:shadow-lg transition-all cursor-pointer"
           >
             <Plus className="h-4 w-4" />
             Add Food
@@ -172,17 +218,11 @@ export default function FoodDiary() {
             <p className="mt-2 text-2xl font-extrabold text-[#202B25] font-display">
               {totals.calories.toLocaleString()}{' '}
               <span className="text-xs font-medium text-[#617268]">
-                / {NUTRITION_TARGETS.calories.toLocaleString()} kcal
+                / {targets.calories.toLocaleString()} kcal
               </span>
             </p>
           </div>
-          <ProgressBar
-            value={totals.calories}
-            max={NUTRITION_TARGETS.calories}
-            color="emerald"
-            height="h-2"
-            className="mt-4"
-          />
+          <ProgressBar value={totals.calories} max={targets.calories} color="emerald" height="h-2" className="mt-4" />
         </div>
 
         <div className="card-floating rounded-3xl p-5 border border-[#176B38]/10 flex flex-col justify-between">
@@ -195,18 +235,10 @@ export default function FoodDiary() {
             </div>
             <p className="mt-2 text-2xl font-extrabold text-[#202B25] font-display">
               {totals.protein} g{' '}
-              <span className="text-xs font-medium text-[#617268]">
-                / {NUTRITION_TARGETS.protein} g
-              </span>
+              <span className="text-xs font-medium text-[#617268]">/ {targets.protein} g</span>
             </p>
           </div>
-          <ProgressBar
-            value={totals.protein}
-            max={NUTRITION_TARGETS.protein}
-            color="forest"
-            height="h-2"
-            className="mt-4"
-          />
+          <ProgressBar value={totals.protein} max={targets.protein} color="forest" height="h-2" className="mt-4" />
         </div>
 
         <div className="card-floating rounded-3xl p-5 border border-[#176B38]/10 flex flex-col justify-between">
@@ -218,19 +250,11 @@ export default function FoodDiary() {
               </span>
             </div>
             <p className="mt-2 text-2xl font-extrabold text-[#202B25] font-display">
-              {totals.carbs} g{' '}
-              <span className="text-xs font-medium text-[#617268]">
-                / {NUTRITION_TARGETS.carbs} g
-              </span>
+              {totals.carbohydrates} g{' '}
+              <span className="text-xs font-medium text-[#617268]">/ {targets.carbs} g</span>
             </p>
           </div>
-          <ProgressBar
-            value={totals.carbs}
-            max={NUTRITION_TARGETS.carbs}
-            color="teal"
-            height="h-2"
-            className="mt-4"
-          />
+          <ProgressBar value={totals.carbohydrates} max={targets.carbs} color="teal" height="h-2" className="mt-4" />
         </div>
 
         <div className="card-floating rounded-3xl p-5 border border-[#176B38]/10 flex flex-col justify-between">
@@ -243,75 +267,95 @@ export default function FoodDiary() {
             </div>
             <p className="mt-2 text-2xl font-extrabold text-[#202B25] font-display">
               {totals.fat} g{' '}
-              <span className="text-xs font-medium text-[#617268]">/ {NUTRITION_TARGETS.fat} g</span>
+              <span className="text-xs font-medium text-[#617268]">/ {targets.fat} g</span>
             </p>
           </div>
-          <ProgressBar
-            value={totals.fat}
-            max={NUTRITION_TARGETS.fat}
-            color="amber"
-            height="h-2"
-            className="mt-4"
-          />
+          <ProgressBar value={totals.fat} max={targets.fat} color="amber" height="h-2" className="mt-4" />
         </div>
       </section>
 
-      {/* Meal Sections */}
-      <section className="space-y-5">
-        {meals.map((mealGroup) => {
-          const MealIcon = MEAL_ICONS[mealGroup.meal] || Sun;
-          const mealSubtotal = mealGroup.items.reduce(
-            (acc, item) => ({
-              calories: acc.calories + item.calories,
-              protein: acc.protein + item.protein,
-              carbs: acc.carbs + item.carbs,
-              fat: acc.fat + item.fat,
-            }),
-            { calories: 0, protein: 0, carbs: 0, fat: 0 }
-          );
+      {/* Meal Sections / Loading / Empty State */}
+      {isLoading ? (
+        <div className="card-floating rounded-3xl p-12 text-center border border-[#176B38]/10">
+          <Loader2 className="h-7 w-7 animate-spin text-[#166534] mx-auto mb-2.5" />
+          <p className="text-sm font-bold text-[#202B25] font-display">Loading your food diary...</p>
+        </div>
+      ) : !hasEntries ? (
+        <div className="card-floating rounded-3xl p-10 text-center border border-[#176B38]/10">
+          <div className="inline-flex items-center justify-center h-14 w-14 rounded-2xl bg-[#DDF5D9] text-[#176B38] mb-3">
+            <UtensilsCrossed className="h-7 w-7" />
+          </div>
+          <h3 className="text-base font-extrabold text-[#202B25] font-display">
+            No food entries yet.
+          </h3>
+          <p className="text-xs text-[#617268] mt-1 max-w-md mx-auto leading-relaxed">
+            No meals recorded yet. Start tracking your daily nutrition by logging your first meal for{' '}
+            <strong className="text-[#202B25]">{selectedDate}</strong>.
+          </p>
+          <button
+            type="button"
+            onClick={() => handleOpenModal('Breakfast')}
+            className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-[#166534] hover:bg-[#14532D] px-5 py-2.5 text-xs font-bold text-white shadow-sm transition-colors cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            Add Food
+          </button>
+        </div>
+      ) : (
+        <section className="space-y-5">
+          {meals.map((mealGroup) => {
+            const MealIcon = MEAL_ICONS[mealGroup.meal] || Sun;
+            const mealSubtotal = mealGroup.items.reduce(
+              (acc, item) => ({
+                calories: acc.calories + Number(item.calories || 0),
+                protein: acc.protein + Number(item.protein || 0),
+                carbs: acc.carbs + Number(item.carbohydrates ?? item.carbs ?? 0),
+                fat: acc.fat + Number(item.fat || 0),
+              }),
+              { calories: 0, protein: 0, carbs: 0, fat: 0 }
+            );
 
-          return (
-            <div
-              key={mealGroup.id}
-              className="card-floating rounded-3xl border border-[#176B38]/10 overflow-hidden"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-[#FAF8F0]/80 border-b border-[#176B38]/10">
-                <div className="flex items-center gap-3">
-                  <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#DDF5D9] text-[#176B38] border border-[#176B38]/15">
-                    <MealIcon className="h-5 w-5" />
-                  </span>
-                  <div>
-                    <h3 className="text-base font-extrabold text-[#202B25] font-display">{mealGroup.meal}</h3>
-                    <p className="text-xs text-[#617268] font-medium">{mealGroup.time}</p>
+            return (
+              <div
+                key={mealGroup.id}
+                className="card-floating rounded-3xl border border-[#176B38]/10 overflow-hidden"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-[#FAF8F0]/80 border-b border-[#176B38]/10">
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#DDF5D9] text-[#176B38] border border-[#176B38]/15">
+                      <MealIcon className="h-5 w-5" />
+                    </span>
+                    <div>
+                      <h3 className="text-base font-extrabold text-[#202B25] font-display">
+                        {mealGroup.meal}
+                      </h3>
+                      <p className="text-xs text-[#617268] font-medium">
+                        {mealGroup.items.length} item{mealGroup.items.length === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="rounded-full bg-[#DDF5D9] border border-[#176B38]/15 px-3 py-1 font-bold text-[#176B38]">
+                        {mealSubtotal.calories} kcal
+                      </span>
+                      <span className="hidden sm:inline-block text-[#617268] font-medium">
+                        P: {mealSubtotal.protein}g &bull; C: {mealSubtotal.carbs}g &bull; F:{' '}
+                        {mealSubtotal.fat}g
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleOpenModal(mealGroup.meal)}
+                      className="inline-flex items-center gap-1 rounded-2xl bg-white border border-[#176B38]/20 px-3 py-1.5 text-xs font-bold text-[#176B38] hover:bg-[#DDF5D9]/70 transition-colors shadow-2xs cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="rounded-full bg-[#DDF5D9] border border-[#176B38]/15 px-3 py-1 font-bold text-[#176B38]">
-                      {mealSubtotal.calories} kcal
-                    </span>
-                    <span className="hidden sm:inline-block text-[#617268] font-medium">
-                      P: {mealSubtotal.protein}g &bull; C: {mealSubtotal.carbs}g &bull; F:{' '}
-                      {mealSubtotal.fat}g
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenModal(mealGroup.meal)}
-                    className="inline-flex items-center gap-1 rounded-2xl bg-white border border-[#176B38]/20 px-3 py-1.5 text-xs font-bold text-[#176B38] hover:bg-[#DDF5D9]/70 transition-colors shadow-2xs"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add
-                  </button>
-                </div>
-              </div>
-
-              {mealGroup.items.length === 0 ? (
-                <div className="px-6 py-8 text-center text-xs text-[#617268]">
-                  No items logged for {mealGroup.meal} yet. Click &ldquo;Add&rdquo; to add a sample whole food.
-                </div>
-              ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead>
@@ -327,14 +371,11 @@ export default function FoodDiary() {
                     </thead>
                     <tbody className="divide-y divide-[#176B38]/10 text-sm">
                       {mealGroup.items.map((item) => (
-                        <tr
-                          key={item.id}
-                          className="hover:bg-[#DDF5D9]/20 transition-colors"
-                        >
+                        <tr key={item.id} className="hover:bg-[#DDF5D9]/20 transition-colors">
                           <td className="py-3.5 px-6 font-bold text-[#202B25]">
                             <span className="inline-flex items-center gap-2">
                               <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-                              {item.name}
+                              {item.food_name || item.name}
                             </span>
                           </td>
                           <td className="py-3.5 px-4 text-xs text-[#617268]">{item.serving}</td>
@@ -345,7 +386,7 @@ export default function FoodDiary() {
                             {item.protein} g
                           </td>
                           <td className="py-3.5 px-4 text-right text-xs font-medium text-[#4D5E54]">
-                            {item.carbs} g
+                            {item.carbohydrates ?? item.carbs} g
                           </td>
                           <td className="py-3.5 px-4 text-right text-xs font-medium text-[#4D5E54]">
                             {item.fat} g
@@ -353,13 +394,18 @@ export default function FoodDiary() {
                           <td className="py-3.5 px-4 text-right">
                             <button
                               type="button"
+                              disabled={deletingId === item.id}
                               onClick={() =>
-                                handleRemoveFood(mealGroup.id, item.id, item.name)
+                                handleRemoveFood(item.id, item.food_name || item.name)
                               }
-                              className="inline-flex items-center justify-center rounded-xl p-1.5 text-[#617268] hover:bg-rose-50 hover:text-rose-600 transition-colors"
-                              aria-label={`Remove ${item.name}`}
+                              className="inline-flex items-center justify-center rounded-xl p-1.5 text-[#617268] hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 transition-colors cursor-pointer"
+                              aria-label={`Remove ${item.food_name || item.name}`}
                             >
-                              <Trash2 className="h-4 w-4" />
+                              {deletingId === item.id ? (
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-4 w-4" />
+                              )}
                             </button>
                           </td>
                         </tr>
@@ -367,18 +413,18 @@ export default function FoodDiary() {
                     </tbody>
                   </table>
                 </div>
-              )}
-            </div>
-          );
-        })}
-      </section>
+              </div>
+            );
+          })}
+        </section>
+      )}
 
-      {/* Add Food Modal (Frontend-only) */}
+      {/* Add Food Modal */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title="Add Food Entry"
-        subtitle="Frontend prototype form — adds sample item to the current session"
+        subtitle={`Saving meal entry for ${selectedDate}`}
       >
         <form onSubmit={handleAddFood} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -442,6 +488,7 @@ export default function FoodDiary() {
                 name="calories"
                 type="number"
                 min="0"
+                required
                 placeholder="140"
                 value={formData.calories}
                 onChange={handleInputChange}
@@ -499,16 +546,27 @@ export default function FoodDiary() {
             <button
               type="button"
               onClick={() => setIsModalOpen(false)}
+              disabled={isSaving}
               className="rounded-2xl border border-[#176B38]/20 bg-white px-4 py-2 text-xs font-bold text-[#617268] hover:bg-[#FAF8F0] transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#176B38] to-[#1F7A43] hover:from-[#135A2E] hover:to-[#176B38] px-5 py-2 text-xs font-bold text-white shadow-md hover:shadow-lg transition-all"
+              disabled={isSaving}
+              className="inline-flex items-center gap-1.5 rounded-2xl bg-gradient-to-r from-[#176B38] to-[#1F7A43] hover:from-[#135A2E] hover:to-[#176B38] px-5 py-2 text-xs font-bold text-white shadow-md hover:shadow-lg transition-all disabled:opacity-70 cursor-pointer"
             >
-              <Plus className="h-4 w-4" />
-              Add Food Item
+              {isSaving ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                <>
+                  <Plus className="h-4 w-4" />
+                  Add Food Item
+                </>
+              )}
             </button>
           </div>
         </form>

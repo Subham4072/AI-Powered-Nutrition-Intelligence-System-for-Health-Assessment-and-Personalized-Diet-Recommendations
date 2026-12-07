@@ -62,7 +62,7 @@ class HealthProfileUpdate(BaseModel):
 
 class HealthProfileResponse(HealthProfileBase):
     id: Optional[str] = None
-    demo_user_id: Optional[str] = None
+    user_id: Optional[str] = None
     bmi: Optional[float] = None
     bmi_category: Optional[str] = None
     created_at: Optional[str] = None

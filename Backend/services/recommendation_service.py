@@ -1,166 +1,108 @@
 """
 Recommendations Service.
-Prepares modular architecture for future machine learning recommendation models.
-Currently serves standardized demonstration recommendations aligned with frontend.
+
+Serves general educational whole-food nutrition information and general meal guide examples.
+Clearly distinguished from user-specific ML predictions (no ML models are active yet).
 """
 
-from typing import Dict, Any, List, Optional
-from services.supabase_service import get_demo_user_id
+from typing import Dict, Any, Optional
+from utils.auth_deps import AuthenticatedUser
+from services.health_service import HealthService
 
-# Structured demonstration recommendations
-DEMO_RECOMMENDED_FOODS = [
+GENERAL_EDUCATIONAL_FOODS = [
     {
         "id": "food_1",
-        "name": "Baby Spinach & Kale Greens",
+        "name": "Leafy Greens (Spinach & Kale)",
         "category": "Leafy Vegetables",
-        "serving": "100g fresh leaves",
-        "calories": 23,
-        "protein": 2.9,
-        "carbs": 3.6,
-        "fat": 0.4,
-        "biomarkerSupport": ["Hemoglobin", "Iron", "Vitamin C"],
-        "benefit": "Rich in natural dietary folate, non-heme iron, and micronutrients supporting oxygen transport.",
-        "icon": "Salad",
+        "highlight": "Iron & Folate",
+        "benefit": "Nutrient-dense greens supporting dietary folate, non-heme iron, and daily fiber intake.",
     },
     {
         "id": "food_2",
-        "name": "Atlantic Salmon Fillet",
-        "category": "Healthy Proteins & Fats",
-        "serving": "120g portion",
-        "calories": 242,
-        "protein": 24.0,
-        "carbs": 0.0,
-        "fat": 15.0,
-        "biomarkerSupport": ["Vitamin D", "Omega-3 EPA/DHA", "Vitamin B12"],
-        "benefit": "Superior bioavailability of natural Vitamin D3 and anti-inflammatory Omega-3 fatty acids.",
-        "icon": "Fish",
+        "name": "Plain Yogurt / Curd",
+        "category": "Probiotics & Calcium",
+        "highlight": "Calcium & B12",
+        "benefit": "Provides calcium and probiotic cultures supporting gut nutrient absorption.",
     },
     {
         "id": "food_3",
-        "name": "Greek Yogurt (Plain, Unsweetened)",
-        "category": "Dairy & Probiotics",
-        "serving": "1 cup (200g)",
-        "calories": 130,
-        "protein": 17.0,
-        "carbs": 6.0,
-        "fat": 4.0,
-        "biomarkerSupport": ["Calcium", "Vitamin B12", "Gut Microbiome"],
-        "benefit": "Dense calcium matrix with active probiotic cultures supporting gut nutrient absorption.",
-        "icon": "Milk",
+        "name": "Lentils & Chickpeas",
+        "category": "Plant Protein & Fiber",
+        "highlight": "Protein & Iron",
+        "benefit": "Versatile legumes providing slow-digesting carbohydrates, fiber, and dietary iron.",
     },
     {
         "id": "food_4",
-        "name": "Sprouted Lentils & Chickpeas",
-        "category": "Legumes & Plant Protein",
-        "serving": "1 cup cooked (180g)",
-        "calories": 230,
-        "protein": 18.0,
-        "carbs": 40.0,
-        "fat": 1.0,
-        "biomarkerSupport": ["Serum Iron", "Dietary Fiber", "Folate"],
-        "benefit": "Sprouting enhances micronutrient bioavailability and reduces phytates.",
-        "icon": "Wheat",
+        "name": "Almonds & Seeds",
+        "category": "Healthy Fats",
+        "highlight": "Vitamin E & Magnesium",
+        "benefit": "Heart-healthy monounsaturated fats and essential minerals.",
     },
     {
         "id": "food_5",
-        "name": "Chia Seeds & Raw Almonds",
-        "category": "Nuts & Seeds",
-        "serving": "1 oz (28g)",
-        "calories": 160,
-        "protein": 6.0,
-        "carbs": 6.0,
-        "fat": 14.0,
-        "biomarkerSupport": ["Calcium", "Magnesium", "Vitamin E"],
-        "benefit": "Heart-healthy monounsaturated fats and essential minerals for cellular health.",
-        "icon": "Nut",
+        "name": "Whole Rolled Oats",
+        "category": "Whole Grains",
+        "highlight": "Beta-Glucan Fiber",
+        "benefit": "Sustained-release complex carbohydrates supporting steady daily energy.",
+    },
+    {
+        "id": "food_6",
+        "name": "Seasonal Citrus & Berries",
+        "category": "Antioxidants & Vitamin C",
+        "highlight": "Vitamin C",
+        "benefit": "Vitamin C helps enhance plant-based non-heme iron absorption.",
     },
 ]
 
-DEMO_MEAL_PLAN = [
+GENERAL_NUTRITION_TIPS = [
     {
-        "time": "8:00 AM",
-        "meal": "Breakfast",
-        "title": "Bioavailable Iron & Vitamin D Morning Bowl",
-        "description": "Boiled pasture-raised eggs, sautéed baby spinach in cold-pressed olive oil, and rolled whole oats with fortified almond milk.",
-        "calories": 420,
-        "protein": 22,
-        "carbs": 49,
-        "fat": 16,
-        "keyNutrients": ["Vitamin D: ~280 IU", "Dietary Iron: ~4.5 mg", "Protein: 22g"],
-    },
-    {
-        "time": "1:00 PM",
-        "meal": "Lunch",
-        "title": "Mediterranean Salmon & Sprouted Lentil Plate",
-        "description": "Wild-caught salmon fillet seasoned with lemon juice and turmeric, served over sprouted brown lentils, steamed broccoli florets, and a citrus dressing.",
-        "calories": 560,
-        "protein": 42,
-        "carbs": 48,
-        "fat": 20,
-        "keyNutrients": ["Omega-3: 2.1g", "Vitamin B12: 3.4 µg", "Vitamin C: 65 mg"],
-    },
-    {
-        "time": "4:30 PM",
-        "meal": "Evening Snack",
-        "title": "Raw Almonds & Green Tea Infusion",
-        "description": "Raw soaked almonds paired with freshly brewed organic green tea for steady polyphenol absorption without interfering with mineral uptake.",
-        "calories": 150,
-        "protein": 6,
-        "carbs": 5,
-        "fat": 13,
-        "keyNutrients": ["Vitamin E: 7.3 mg", "Magnesium: 76 mg"],
-    },
-    {
-        "time": "7:30 PM",
-        "meal": "Dinner",
-        "title": "Fortified Bone Broth & Rainbow Vegetable Bowl",
-        "description": "Slow-simmered bone broth (or rich mushroom-miso broth) loaded with shredded zucchini, carrots, bell peppers, and grilled firm tofu.",
-        "calories": 360,
-        "protein": 24,
-        "carbs": 32,
-        "fat": 12,
-        "keyNutrients": ["Calcium: ~320 mg", "Electrolytes (Potassium): 780 mg"],
-    },
-]
-
-DEMO_TIPS = [
-    {
-        "id": "tip_1",
+        "id": "tip-1",
         "title": "Pair Vitamin C with Plant-Based Iron",
-        "description": "Non-heme iron from greens and legumes absorbs up to 3x better when consumed alongside citrus fruits, bell peppers, or amla.",
+        "description": "Non-heme iron from leafy greens and legumes absorbs more effectively alongside citrus fruits or bell peppers.",
     },
     {
-        "id": "tip_2",
-        "title": "Take Vitamin D with Healthy Dietary Fats",
-        "description": "Vitamin D is fat-soluble. Consuming eggs, avocados, or nuts with your Vitamin D source optimizes lymphatic transport.",
+        "id": "tip-2",
+        "title": "Balance Each Meal Around Protein & Fiber",
+        "description": "Combining complex carbohydrates with protein and healthy fats helps sustain steady energy.",
     },
     {
-        "id": "tip_3",
-        "title": "Space Tea & Coffee 60 Minutes from Iron-Rich Meals",
-        "description": "Tannins and polyphenols in black tea and coffee bind to dietary iron and decrease intestinal absorption.",
+        "id": "tip-3",
+        "title": "Prioritize Consistent Hydration",
+        "description": "Maintain steady water intake throughout the day to support digestion and recovery.",
+    },
+    {
+        "id": "tip-4",
+        "title": "Include Colorful Whole-Food Micronutrients",
+        "description": "Rotate varied vegetables, nuts, seeds, and whole grains across the week.",
     },
 ]
 
 
 class RecommendationService:
     @staticmethod
-    def get_recommendations(user_id: Optional[str] = None) -> Dict[str, Any]:
+    def get_recommendations(user: AuthenticatedUser) -> Dict[str, Any]:
         """
-        Returns nutrition recommendations.
-        Prepared for seamless integration with future ML recommendation engines.
+        Return general educational nutritional guidance contextualized with the user's saved profile.
+        Does NOT fabricate ML predictions.
         """
-        uid = user_id or get_demo_user_id()
+        profile: Optional[Dict[str, Any]] = None
+        try:
+            profile = HealthService.get_profile(user)
+        except Exception:
+            profile = None
 
         return {
-            "user_id": uid,
-            "status": "success",
-            "model_version": "vitanex-heuristic-v1.0",
-            "recommended_foods": DEMO_RECOMMENDED_FOODS,
-            "meal_plan": DEMO_MEAL_PLAN,
-            "nutrition_tips": DEMO_TIPS,
+            "user_id": user.id,
+            "is_ml_generated": False,
+            "guidance_type": "General Educational Nutrition Guide",
+            "profile_context": {
+                "dietary_preference": profile.get("dietary_preference") if profile else None,
+                "health_goal": profile.get("health_goal") if profile else None,
+            },
+            "educational_foods": GENERAL_EDUCATIONAL_FOODS,
+            "nutrition_tips": GENERAL_NUTRITION_TIPS,
             "disclaimer": (
-                "These dietary recommendations are provided for educational and wellness purposes only. "
-                "Always consult a qualified healthcare provider before making major dietary adjustments."
+                "General educational nutrition reference only — not personalized clinical advice "
+                "or machine learning predictions."
             ),
         }
-

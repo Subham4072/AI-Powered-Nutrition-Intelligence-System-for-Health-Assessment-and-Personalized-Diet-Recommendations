@@ -1,93 +1,79 @@
 """
-Food Diary API Routes.
+Authenticated Food Diary API Routes.
+All operations strictly require an authenticated user and scope data by `current_user.id`.
 """
 
 from typing import Optional
-from fastapi import APIRouter, HTTPException, status, Query
-from schemas.food_diary import (
-    FoodDiaryCreate,
-    FoodDiaryUpdate,
-    FoodDiaryResponse,
-)
+from fastapi import APIRouter, Depends, Query, status
+from schemas.food_diary import FoodDiaryCreate, FoodDiaryUpdate
 from services.nutrition_service import NutritionService
+from utils.auth_deps import AuthenticatedUser, get_current_user
 from utils.helpers import standard_response
 
 router = APIRouter(prefix="/food-diary", tags=["Food Diary"])
 
 
-@router.get("", summary="Get Daily Food Diary")
-def get_food_diary(date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format")):
+@router.get("", summary="Get Authenticated User's Daily Food Diary")
+def get_food_diary(
+    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Retrieve food entries for a specific day, grouped by meal category.
+    Retrieve authenticated user's food diary entries and nutritional totals for a date.
     """
-    try:
-        diary_data = NutritionService.get_food_diary(date_str=date)
-        return standard_response(
-            status="success",
-            message="Food diary retrieved successfully",
-            data=diary_data,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch food diary: {str(exc)}",
-        )
+    diary_data = NutritionService.get_food_diary(current_user, date_str=date)
+    return standard_response(
+        status="success",
+        message="Food diary retrieved successfully",
+        data=diary_data,
+    )
 
 
 @router.post("", summary="Add Food Item to Diary", status_code=status.HTTP_201_CREATED)
-def add_food_entry(payload: FoodDiaryCreate):
+def add_food_entry(
+    payload: FoodDiaryCreate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Log a new food item into the food diary.
+    Log a new food item into the authenticated user's food diary.
     """
-    try:
-        created = NutritionService.add_entry(payload.model_dump())
-        return standard_response(
-            status="success",
-            message=f"Added '{payload.food_name}' to {payload.meal_category}",
-            data=created,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to add food entry: {str(exc)}",
-        )
+    created = NutritionService.add_entry(payload.model_dump(), current_user)
+    return standard_response(
+        status="success",
+        message=f"Added '{created['food_name']}' to {created['meal_type']}",
+        data=created,
+    )
 
 
 @router.put("/{entry_id}", summary="Update Food Diary Entry")
-def update_food_entry(entry_id: str, payload: FoodDiaryUpdate):
+def update_food_entry(
+    entry_id: str,
+    payload: FoodDiaryUpdate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Update an existing food diary item.
+    Update an existing food diary item owned by the authenticated user.
     """
-    try:
-        updated = NutritionService.update_entry(
-            entry_id, payload.model_dump(exclude_unset=True)
-        )
-        return standard_response(
-            status="success",
-            message=f"Food entry '{entry_id}' updated successfully",
-            data=updated,
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update food entry: {str(exc)}",
-        )
+    updated = NutritionService.update_entry(
+        entry_id, payload.model_dump(exclude_unset=True), current_user
+    )
+    return standard_response(
+        status="success",
+        message=f"Food entry '{entry_id}' updated successfully",
+        data=updated,
+    )
 
 
 @router.delete("/{entry_id}", summary="Delete Food Diary Entry")
-def delete_food_entry(entry_id: str):
+def delete_food_entry(
+    entry_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
     """
-    Remove an item from the food diary.
+    Remove a food diary item owned by the authenticated user.
     """
-    try:
-        NutritionService.delete_entry(entry_id)
-        return standard_response(
-            status="success",
-            message=f"Food entry '{entry_id}' deleted successfully",
-        )
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete food entry: {str(exc)}",
-        )
-
+    NutritionService.delete_entry(entry_id, current_user)
+    return standard_response(
+        status="success",
+        message="Food entry deleted successfully",
+    )

@@ -20,8 +20,8 @@ import {
   Activity,
 } from 'lucide-react';
 import Modal from '../components/Modal';
-import { BLOOD_REPORT_VALUES, USER_PROFILE } from '../data/mockData';
 import { useToast } from '../components/Toast';
+import { useAuth } from '../context/AuthContext';
 import { bloodReportsAPI } from '../services/api';
 import {
   extractTextFromPdf,
@@ -29,12 +29,12 @@ import {
   parseBiomarkers,
 } from '../utils/reportExtractor';
 
-const DEMO_USER_ID = 'subham_demo_001';
-const STORAGE_BUCKET = 'blood-reports';
 const MAX_FILE_SIZE_MB = 10;
 const ALLOWED_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg'];
 
 export default function BloodReports() {
+  const { user, profile } = useAuth();
+  const displayName = profile?.fullName || user?.full_name || user?.email || 'Member';
   const [uploadModalOpen, setUploadModalOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
@@ -178,9 +178,9 @@ export default function BloodReports() {
 
       const parsed = parseBiomarkers(extractionResult.text);
 
-      // Pre-populate patient name with Subham if not detected
+      // Pre-populate patient name with authenticated user's name if not detected
       if (!parsed.patient_name) {
-        parsed.patient_name = USER_PROFILE.name;
+        parsed.patient_name = displayName;
       }
 
       setExtractedReview(parsed);
@@ -241,9 +241,8 @@ export default function BloodReports() {
       // 2. Prepare payload for FastAPI Backend to persist in public.blood_reports
       const b = extractedReview.biomarkers;
       const dbPayload = {
-        demo_user_id: DEMO_USER_ID,
-        user_name: USER_PROFILE.name,
-        patient_name: extractedReview.patient_name || USER_PROFILE.name,
+        user_name: displayName,
+        patient_name: extractedReview.patient_name || displayName,
         report_date: extractedReview.report_date || new Date().toISOString().split('T')[0],
         laboratory_name: extractedReview.laboratory_name || 'Medical Laboratory',
         hemoglobin: b.hemoglobin?.value ? parseFloat(b.hemoglobin.value) : null,
@@ -403,7 +402,7 @@ export default function BloodReports() {
           note: 'Bone strength and muscle contraction.',
         },
       ]
-    : BLOOD_REPORT_VALUES;
+    : [];
 
   return (
     <div className="space-y-6">
@@ -422,16 +421,12 @@ export default function BloodReports() {
                     <CheckCircle2 className="h-3 w-3" />
                     Latest Saved Report ({latestReport.report_date || 'Recent'})
                   </span>
-                ) : (
-                  <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
-                    Demonstration Data Only
-                  </span>
-                )}
+                ) : null}
               </div>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed max-w-2xl">
                 {latestReport
-                  ? `Displaying laboratory biomarker values from ${latestReport.laboratory_name || 'your latest report'} for ${latestReport.patient_name || USER_PROFILE.name}.`
-                  : 'Review sample nutritional biomarker values below. Upload your blood test report in PDF, JPG, or PNG format to automatically extract and record your laboratory values.'}
+                  ? `Displaying laboratory biomarker values from ${latestReport.laboratory_name || 'your latest report'} for ${latestReport.patient_name || displayName}.`
+                  : 'Upload your blood test report in PDF, JPG, or PNG format to store it securely and review your laboratory biomarkers.'}
               </p>
             </div>
           </div>
@@ -442,124 +437,113 @@ export default function BloodReports() {
               handleRemoveFile();
               setUploadModalOpen(true);
             }}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] transition-colors shrink-0 cursor-pointer"
           >
             <FileUp className="h-4 w-4" />
             Upload Report
           </button>
         </div>
-
-        {/* Demo Disclaimer / Notice */}
-        {!latestReport && (
-          <div className="mt-5 rounded-xl bg-[#F8FAF7] border border-emerald-200/80 px-4 py-3 flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 text-[#166534] shrink-0 mt-0.5" />
-            <p className="text-xs text-slate-600 leading-relaxed">
-              <strong className="font-semibold text-[#1E293B]">Notice:</strong> No reports have been
-              saved to Supabase yet. Predefined demonstration data is displayed for Subham. Click{' '}
-              <strong className="text-[#166534]">&ldquo;Upload Report&rdquo;</strong> to extract and
-              save your actual lab report.
-            </p>
-          </div>
-        )}
       </section>
 
-      {/* Biomarker Cards Grid */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-        {activeBiomarkers.map((item) => {
-          const isOptimal = item.status === 'Optimal' || item.status === 'Normal';
-          return (
-            <div
-              key={item.id}
-              className="rounded-2xl bg-white p-5 border border-slate-200/70 shadow-sm hover:shadow-md hover:border-emerald-200 transition-all duration-200 flex flex-col justify-between"
-            >
+      {/* Biomarker Cards Grid (Only rendered when user has saved report data) */}
+      {latestReport ? (
+        <>
+          <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
+            {activeBiomarkers.map((item) => {
+              const isOptimal = item.status === 'Optimal' || item.status === 'Normal';
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl bg-white p-5 border border-slate-200/70 shadow-sm hover:shadow-md hover:border-emerald-200 transition-all duration-200 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        {item.category}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          isOptimal
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        <CheckCircle2 className="h-3 w-3" />
+                        {item.status}
+                      </span>
+                    </div>
+
+                    <h3 className="mt-3 text-sm font-bold text-[#1E293B]">{item.marker}</h3>
+                    <div className="mt-2 flex items-baseline gap-1.5">
+                      <span className="text-2xl font-bold text-[#166534]">{item.value}</span>
+                      <span className="text-xs font-medium text-slate-500">{item.unit}</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-slate-100">
+                    <p className="text-[11px] text-slate-400">
+                      Ref: <span className="font-medium text-slate-600">{item.referenceRange}</span>
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+
+          {/* Detailed Laboratory Values Table */}
+          <section className="rounded-2xl bg-white border border-slate-200/70 shadow-sm overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-slate-100">
               <div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    {item.category}
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                      isOptimal
-                        ? 'bg-[#DCFCE7] text-[#166534]'
-                        : 'bg-amber-50 text-amber-700'
-                    }`}
-                  >
-                    <CheckCircle2 className="h-3 w-3" />
-                    {item.status}
-                  </span>
-                </div>
-
-                <h3 className="mt-3 text-sm font-bold text-[#1E293B]">{item.marker}</h3>
-                <div className="mt-2 flex items-baseline gap-1.5">
-                  <span className="text-2xl font-bold text-[#166534]">{item.value}</span>
-                  <span className="text-xs font-medium text-slate-500">{item.unit}</span>
-                </div>
-              </div>
-
-              <div className="mt-4 pt-3 border-t border-slate-100">
-                <p className="text-[11px] text-slate-400">
-                  Ref: <span className="font-medium text-slate-600">{item.referenceRange}</span>
+                <h3 className="text-base font-bold text-[#1E293B]">
+                  Laboratory Biomarker Breakdown
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Biomarkers from report dated {latestReport.report_date} ({latestReport.laboratory_name})
                 </p>
               </div>
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8FAF7] border border-slate-200 px-3 py-1 text-xs font-medium text-slate-500">
+                <FileText className="h-3.5 w-3.5 text-[#166534]" />
+                Report #{String(latestReport.id).slice(0, 8)}
+              </span>
             </div>
-          );
-        })}
-      </section>
 
-      {/* Detailed Laboratory Values Table */}
-      <section className="rounded-2xl bg-white border border-slate-200/70 shadow-sm overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-slate-100">
-          <div>
-            <h3 className="text-base font-bold text-[#1E293B]">
-              Laboratory Biomarker Breakdown
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              {latestReport
-                ? `Biomarkers from report dated ${latestReport.report_date} (${latestReport.laboratory_name})`
-                : 'Sample demonstration panel &bull; Reference ranges shown for layout preview'}
-            </p>
-          </div>
-          <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8FAF7] border border-slate-200 px-3 py-1 text-xs font-medium text-slate-500">
-            <FileText className="h-3.5 w-3.5 text-[#166534]" />
-            {latestReport ? `Report #${latestReport.id.slice(0, 8)}` : 'Demo Panel #NP-001'}
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-[#F8FAF7] border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="py-3.5 px-6">Test Name</th>
-                <th className="py-3.5 px-4">Value</th>
-                <th className="py-3.5 px-4">Reference Range</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-6">Nutritional Context</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-sm">
-              {activeBiomarkers.map((row) => (
-                <tr key={row.id} className="hover:bg-[#F8FAF7]/70 transition-colors">
-                  <td className="py-4 px-6">
-                    <p className="font-semibold text-[#1E293B]">{row.marker}</p>
-                    <p className="text-[11px] text-slate-400">{row.category}</p>
-                  </td>
-                  <td className="py-4 px-4 font-bold text-[#166534]">
-                    {row.value} <span className="text-xs font-normal text-slate-500">{row.unit}</span>
-                  </td>
-                  <td className="py-4 px-4 text-xs text-slate-600">{row.referenceRange}</td>
-                  <td className="py-4 px-4">
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-semibold text-[#166534]">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
-                      {row.status}
-                    </span>
-                  </td>
-                  <td className="py-4 px-6 text-xs text-slate-500 max-w-xs">{row.note}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F8FAF7] border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="py-3.5 px-6">Test Name</th>
+                    <th className="py-3.5 px-4">Value</th>
+                    <th className="py-3.5 px-4">Reference Range</th>
+                    <th className="py-3.5 px-4">Status</th>
+                    <th className="py-3.5 px-6">Nutritional Context</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {activeBiomarkers.map((row) => (
+                    <tr key={row.id} className="hover:bg-[#F8FAF7]/70 transition-colors">
+                      <td className="py-4 px-6">
+                        <p className="font-semibold text-[#1E293B]">{row.marker}</p>
+                        <p className="text-[11px] text-slate-400">{row.category}</p>
+                      </td>
+                      <td className="py-4 px-4 font-bold text-[#166534]">
+                        {row.value} <span className="text-xs font-normal text-slate-500">{row.unit}</span>
+                      </td>
+                      <td className="py-4 px-4 text-xs text-slate-600">{row.referenceRange}</td>
+                      <td className="py-4 px-4">
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-semibold text-[#166534]">
+                          <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                          {row.status}
+                        </span>
+                      </td>
+                      <td className="py-4 px-6 text-xs text-slate-500 max-w-xs">{row.note}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        </>
+      ) : null}
 
       {/* Blood Report History Section */}
       <section className="space-y-4" aria-label="Blood Report History">
@@ -576,8 +560,8 @@ export default function BloodReports() {
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Saved laboratory reports and documents for demo user{' '}
-                <strong className="text-[#1E293B]">subham_demo_001</strong>
+                Saved laboratory reports and documents for{' '}
+                <strong className="text-[#1E293B]">{displayName}</strong>
               </p>
             </div>
           </div>
@@ -623,10 +607,10 @@ export default function BloodReports() {
             <div className="inline-flex items-center justify-center h-12 w-12 rounded-2xl bg-[#F8FAF7] border border-slate-200 text-slate-400 mb-3">
               <FileUp className="h-6 w-6" />
             </div>
-            <h4 className="text-sm font-bold text-[#1E293B]">No Blood Reports Saved Yet</h4>
+            <h4 className="text-sm font-bold text-[#1E293B]">No blood reports uploaded yet.</h4>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto leading-relaxed">
-              Upload your first lab report (PDF, PNG, or JPG) using the button above. The system will
-              automatically extract your biomarker values and store them in Supabase.
+              Upload your first lab report (PDF, PNG, or JPG) using the &ldquo;Upload Report&rdquo;
+              button above to extract and store your biomarker records.
             </p>
           </div>
         )}
@@ -654,7 +638,7 @@ export default function BloodReports() {
                         Lab: {report.laboratory_name || 'General Lab'}
                       </span>
                       <span className="rounded-full bg-[#F8FAF7] border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600">
-                        Patient: {report.patient_name || USER_PROFILE.name}
+                        Patient: {report.patient_name || displayName}
                       </span>
                     </div>
 
@@ -1048,10 +1032,10 @@ export default function BloodReports() {
           maxWidth="max-w-2xl"
         >
           <div className="space-y-4">
-            <div className="rounded-xl bg-[#F8FAF7] p-4 border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-xl bg-[#F8FAF7] p-4 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
                 <span className="text-slate-400">Patient</span>
-                <p className="font-bold text-[#1E293B]">{selectedHistoryReport.patient_name || USER_PROFILE.name}</p>
+                <p className="font-bold text-[#1E293B]">{selectedHistoryReport.patient_name || displayName}</p>
               </div>
               <div>
                 <span className="text-slate-400">Report Date</span>
@@ -1060,12 +1044,6 @@ export default function BloodReports() {
               <div>
                 <span className="text-slate-400">Laboratory</span>
                 <p className="font-bold text-[#1E293B]">{selectedHistoryReport.laboratory_name}</p>
-              </div>
-              <div>
-                <span className="text-slate-400">Demo User</span>
-                <p className="font-mono text-[11px] font-bold text-[#166534] truncate">
-                  {selectedHistoryReport.demo_user_id}
-                </p>
               </div>
             </div>
 

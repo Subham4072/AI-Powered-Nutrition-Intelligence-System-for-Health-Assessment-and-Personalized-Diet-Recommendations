@@ -13,21 +13,22 @@ import {
   X,
 } from 'lucide-react';
 import VitanexLogo from './VitanexLogo';
-import { useUserProfile } from '../context/UserProfileContext';
+import { useAuth } from '../context/AuthContext';
 
 export const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/health-profile', label: 'Health Profile', icon: UserCheck },
   { to: '/food-diary', label: 'Food Diary', icon: UtensilsCrossed },
   { to: '/symptom-assessment', label: 'Symptom Assessment', icon: ClipboardList },
   { to: '/blood-reports', label: 'Blood Reports', icon: FileHeart },
   { to: '/recommendations', label: 'Recommendations', icon: Sparkles },
   { to: '/recommendations#meal-plan', label: 'Diet Plan', icon: CalendarDays },
-  { to: '/#progress', label: 'Progress', icon: LineChart },
+  { to: '/dashboard#progress', label: 'Progress', icon: LineChart },
 ];
 
 export default function Sidebar({ isOpen, onClose }) {
-  const { userProfile } = useUserProfile();
+  const { user, profile } = useAuth();
+  const displayName = profile?.fullName || user?.full_name || user?.email || 'Member';
 
   return (
     <>
@@ -171,7 +172,7 @@ export default function Sidebar({ isOpen, onClose }) {
                 Optimal Track
               </span>
               <span className="text-[#DDF5D9] font-semibold truncate max-w-[110px]">
-                {userProfile?.name || 'Subham'}
+                {displayName}
               </span>
             </div>
           </div>

@@ -6,7 +6,7 @@ import AuthInput from '../components/AuthInput';
 import PasswordInput from '../components/PasswordInput';
 import GoogleAuthButton from '../components/GoogleAuthButton';
 import { useToast } from '../components/Toast';
-import { useUserProfile } from '../context/UserProfileContext';
+import { useAuth } from '../context/AuthContext';
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -19,7 +19,7 @@ export default function Login() {
 
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { isProfileComplete } = useUserProfile();
+  const { login } = useAuth();
 
   const validateForm = () => {
     const nextErrors = {};
@@ -51,29 +51,42 @@ export default function Login() {
     return true;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validateForm()) return;
 
     setIsLoading(true);
-    setTimeout(() => {
-      setIsLoading(false);
-      if (!isProfileComplete) {
+    try {
+      const result = await login({
+        email: email.trim(),
+        password,
+        rememberMe,
+      });
+
+      if (!result.onboardingCompleted) {
         showToast({
           title: 'Complete Your Profile',
-          message: 'Please finish setting up your health profile before entering the dashboard.',
+          message: 'Please finish setting up your health profile to personalize your dashboard.',
           type: 'info',
         });
-        navigate('/profile-setup');
+        navigate('/profile-setup', { replace: true });
       } else {
         showToast({
-          title: 'Welcome Back to Vitanex AI',
-          message: 'Sign-in validated. Opening your nutrition dashboard.',
+          title: 'Welcome Back!',
+          message: `Signed in as ${result.user.full_name || result.user.email}.`,
           type: 'success',
         });
-        navigate('/');
+        navigate('/dashboard', { replace: true });
       }
-    }, 650);
+    } catch (err) {
+      showToast({
+        title: 'Sign In Failed',
+        message: err.message || 'Invalid email or password.',
+        type: 'error',
+      });
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleGoogleLogin = () => {
@@ -197,4 +210,3 @@ export default function Login() {
     </AuthLayout>
   );
 }
-

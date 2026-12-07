@@ -45,9 +45,9 @@ export default function AuthLayout({
           {/* Top Brand Header */}
           <div className="w-full max-w-[400px] mx-auto flex items-center justify-between gap-3 shrink-0">
             <Link
-              to="/"
+              to="/login"
               className="inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#166534]/40 rounded-xl transition-transform duration-200 hover:scale-[1.01]"
-              title="Go to Vitanex AI Dashboard"
+              title="Vitanex AI"
             >
               <VitanexLogo
                 size="h-9 w-9 sm:h-10 sm:w-10"
@@ -56,13 +56,6 @@ export default function AuthLayout({
                 variant="badge"
                 theme="light"
               />
-            </Link>
-
-            <Link
-              to="/"
-              className="text-[11px] font-semibold text-[#166534] hover:text-[#14532D] bg-[#DCFCE7]/70 hover:bg-[#DCFCE7] px-2.5 py-1 rounded-full transition-colors duration-200 shrink-0"
-            >
-              Dashboard
             </Link>
           </div>
 

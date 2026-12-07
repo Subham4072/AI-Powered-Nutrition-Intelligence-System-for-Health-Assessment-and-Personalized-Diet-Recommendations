@@ -1,17 +1,40 @@
-import React, { useState } from 'react';
-import { Sparkles, Lightbulb, Check, Info } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Sparkles, Lightbulb, Check, Info, Loader2 } from 'lucide-react';
 import FoodCard from '../components/FoodCard';
 import {
-  RECOMMENDED_FOODS,
-  SAMPLE_MEAL_PLAN,
+  GENERAL_EDUCATIONAL_FOODS,
+  GENERAL_MEAL_TEMPLATES,
   NUTRITION_TIPS,
-  USER_PROFILE,
 } from '../data/mockData';
+import { useAuth } from '../context/AuthContext';
+import { recommendationsAPI } from '../services/api';
 import { useToast } from '../components/Toast';
 
 export default function Recommendations() {
+  const { profile } = useAuth();
   const [savedFoodIds, setSavedFoodIds] = useState([]);
+  const [backendData, setBackendData] = useState(null);
+  const [isLoading, setIsLoading] = useState(true);
   const { showToast } = useToast();
+
+  useEffect(() => {
+    let active = true;
+    recommendationsAPI
+      .get()
+      .then((res) => {
+        if (active) setBackendData(res?.data || null);
+      })
+      .catch(() => {
+        if (active) setBackendData(null);
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const toggleSaveFood = (food) => {
     const isAlreadySaved = savedFoodIds.includes(food.id);
@@ -19,13 +42,18 @@ export default function Recommendations() {
       isAlreadySaved ? prev.filter((id) => id !== food.id) : [...prev, food.id]
     );
     showToast({
-      title: isAlreadySaved ? 'Removed from Focus List' : 'Added to Focus List',
+      title: isAlreadySaved ? 'Removed from Reference List' : 'Added to Reference List',
       message: isAlreadySaved
-        ? `${food.name} removed from your sample focus foods.`
-        : `${food.name} highlighted in your sample daily food list.`,
+        ? `${food.name} removed from your educational reference list.`
+        : `${food.name} highlighted in your educational nutrition guide.`,
       type: isAlreadySaved ? 'info' : 'success',
     });
   };
+
+  const dietaryPref =
+    backendData?.profile_context?.dietary_preference || profile?.dietaryPreference || 'Balanced';
+  const healthGoal =
+    backendData?.profile_context?.health_goal || profile?.healthGoal || 'Overall Wellness';
 
   return (
     <div className="space-y-6">
@@ -39,44 +67,47 @@ export default function Recommendations() {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-bold text-[#1E293B]">
-                  Personalized Dietary Recommendations
+                  Nutrition Education &amp; Food Guide
                 </h2>
                 <span className="inline-flex items-center rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-semibold text-[#166534]">
-                  Sample Guide
+                  General Educational Reference
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed max-w-2xl">
-                Curated food options and a sample daily meal plan tailored around{' '}
-                <strong className="text-[#1E293B]">{USER_PROFILE.shortGoal}</strong> and{' '}
-                <strong className="text-[#1E293B]">{USER_PROFILE.dietaryPreference}</strong>{' '}
-                preferences.
+                General whole-food nutritional reference aligned with your saved{' '}
+                <strong className="text-[#1E293B]">{healthGoal}</strong> goal and{' '}
+                <strong className="text-[#1E293B]">{dietaryPref}</strong> profile context.
               </p>
             </div>
           </div>
 
           <div className="inline-flex items-center gap-2 rounded-xl bg-[#F8FAF7] border border-slate-200/70 px-3.5 py-2 text-xs text-slate-500 shrink-0">
-            <Info className="h-4 w-4 text-[#10B981]" />
-            <span>Static prototype examples</span>
+            {isLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin text-[#166534]" />
+            ) : (
+              <Info className="h-4 w-4 text-[#10B981]" />
+            )}
+            <span>General educational guide (Non-ML)</span>
           </div>
         </div>
       </section>
 
-      {/* A. Recommended Foods */}
+      {/* A. General Educational Whole Foods */}
       <section className="space-y-3.5">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold text-[#1E293B]">Recommended Foods</h3>
+            <h3 className="text-base font-bold text-[#1E293B]">Nutrient-Dense Whole Foods</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Nutrient-dense staple foods to support protein and micronutrient balance
+              General educational examples supporting balanced macronutrient and micronutrient intake
             </p>
           </div>
           <span className="text-xs font-medium text-slate-400">
-            {RECOMMENDED_FOODS.length} Foods
+            {GENERAL_EDUCATIONAL_FOODS.length} Foods
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {RECOMMENDED_FOODS.map((food) => {
+          {GENERAL_EDUCATIONAL_FOODS.map((food) => {
             const isSaved = savedFoodIds.includes(food.id);
             return (
               <div
@@ -101,7 +132,7 @@ export default function Recommendations() {
                 <button
                   type="button"
                   onClick={() => toggleSaveFood(food)}
-                  className={`mt-4 w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`mt-4 w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                     isSaved
                       ? 'bg-[#DCFCE7] text-[#166534]'
                       : 'bg-[#F8FAF7] text-slate-600 hover:bg-[#DCFCE7]/60 hover:text-[#166534]'
@@ -110,10 +141,10 @@ export default function Recommendations() {
                   {isSaved ? (
                     <>
                       <Check className="h-3.5 w-3.5" />
-                      Added to Focus
+                      Highlighted
                     </>
                   ) : (
-                    <span>Highlight Food</span>
+                    <span>Bookmark Reference</span>
                   )}
                 </button>
               </div>
@@ -122,19 +153,19 @@ export default function Recommendations() {
         </div>
       </section>
 
-      {/* B. Daily Meal Plan */}
-      <section className="space-y-3.5">
+      {/* B. General Daily Meal Structure */}
+      <section id="meal-plan" className="space-y-3.5">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-base font-bold text-[#1E293B]">Sample Daily Meal Plan</h3>
+            <h3 className="text-base font-bold text-[#1E293B]">General Meal Structure Guide</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Balanced meal structure across Breakfast, Lunch, Evening Snacks, and Dinner
+              Educational reference meal templates across Breakfast, Lunch, Evening Snacks, and Dinner
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {SAMPLE_MEAL_PLAN.map((meal) => (
+          {GENERAL_MEAL_TEMPLATES.map((meal) => (
             <FoodCard
               key={meal.id}
               mealType={meal.mealType}
@@ -149,16 +180,16 @@ export default function Recommendations() {
         </div>
       </section>
 
-      {/* C. Nutrition Tips */}
+      {/* C. General Nutrition Tips */}
       <section className="rounded-2xl bg-white p-6 border border-slate-200/70 shadow-sm">
         <div className="flex items-center gap-2.5 mb-4">
           <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#DCFCE7] text-[#166534]">
             <Lightbulb className="h-4.5 w-4.5" />
           </span>
           <div>
-            <h3 className="text-base font-bold text-[#1E293B]">Simple Nutrition Tips</h3>
+            <h3 className="text-base font-bold text-[#1E293B]">Simple Nutrition Principles</h3>
             <p className="text-xs text-slate-500">
-              Practical everyday habits for steady energy and muscle maintenance
+              Practical everyday habits for steady energy and nutritional balance
             </p>
           </div>
         </div>
@@ -183,4 +214,3 @@ export default function Recommendations() {
     </div>
   );
 }
-

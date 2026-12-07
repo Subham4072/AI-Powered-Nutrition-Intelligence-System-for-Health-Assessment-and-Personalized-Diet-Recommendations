@@ -26,7 +26,7 @@ class BloodReportUploadResponse(BaseModel):
 
 class BloodReportItemResponse(BaseModel):
     id: str
-    demo_user_id: str
+    user_id: Optional[str] = None
     file_name: str
     file_size_bytes: Optional[int] = None
     file_type: Optional[str] = None
