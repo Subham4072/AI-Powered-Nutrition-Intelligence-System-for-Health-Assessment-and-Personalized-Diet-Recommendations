@@ -6,12 +6,17 @@ Provides:
 - `get_authed_supabase_client(access_token)` creating an isolated, per-request Supabase
   client carrying the authenticated user's verified JWT so PostgreSQL Row Level Security
   (auth.uid()) is strictly enforced on every query and storage operation.
+
+Uses HTTP/1.1 without idle keep-alive sockets (`max_keepalive_connections=0`) so idle
+Cloudflare/Supabase connections are never dropped with `Server disconnected` errors
+after 1-2 minutes of inactivity.
 """
 
 import os
 import logging
 from pathlib import Path
 from typing import Dict, Any
+import httpx
 from dotenv import load_dotenv
 from supabase import create_client, Client, ClientOptions
 
@@ -28,6 +33,15 @@ logger = logging.getLogger("vitanex.supabase")
 _auth_client: Client | None = None
 
 
+def _build_http_client() -> httpx.Client:
+    """Create an httpx client configured to avoid stale idle HTTP/2 keep-alive disconnects."""
+    return httpx.Client(
+        http2=False,
+        timeout=httpx.Timeout(25.0, connect=10.0),
+        limits=httpx.Limits(max_keepalive_connections=0, max_connections=50),
+    )
+
+
 def _get_credentials() -> tuple[str, str]:
     supabase_url = os.getenv("SUPABASE_URL", "").strip()
     supabase_key = (
@@ -38,9 +52,15 @@ def _get_credentials() -> tuple[str, str]:
     return supabase_url, supabase_key
 
 
+def reset_supabase_client() -> None:
+    """Reset cached auth client after transient transport failures."""
+    global _auth_client
+    _auth_client = None
+
+
 def get_supabase_client() -> Client | None:
     """
-    Returns a singleton Supabase client configured with the project URL and API key
+    Returns a Supabase client configured with the project URL and API key
     for authentication & health checks. Never stores user session state globally.
     """
     global _auth_client
@@ -56,7 +76,11 @@ def get_supabase_client() -> Client | None:
         return None
 
     try:
-        opts = ClientOptions(auto_refresh_token=False, persist_session=False)
+        opts = ClientOptions(
+            auto_refresh_token=False,
+            persist_session=False,
+            httpx_client=_build_http_client(),
+        )
         _auth_client = create_client(supabase_url, api_key, options=opts)
         logger.info(f"[Supabase] Initialized cloud client for {supabase_url}")
         return _auth_client
@@ -81,6 +105,7 @@ def get_authed_supabase_client(access_token: str) -> Client:
         headers={"Authorization": f"Bearer {access_token}"},
         auto_refresh_token=False,
         persist_session=False,
+        httpx_client=_build_http_client(),
     )
     return create_client(supabase_url, api_key, options=opts)
 

@@ -1,58 +1,162 @@
 """
 Nutrition & Food Diary Service.
 
-Strictly manages user-owned meal records in `public.food_diary` scoped by
-the authenticated user's verified UUID (`user_id = current_user.id`).
-Zero demonstration/hardcoded fallback meals are returned.
+Manages user-owned meal records in `public.food_diary` scoped strictly by
+the authenticated user's verified UUID (`user_id = current_user.id`) and JWT RLS.
+Computes proportional portion nutrients & daily macro/micronutrient summaries
+using the shared `nutrition_calc` utility.
 """
 
 import logging
-from typing import Dict, Any, List, Optional
+import re
 from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
+
 from services.supabase_service import get_authed_supabase_client
 from utils.auth_deps import AuthenticatedUser
+from utils.nutrition_calc import (
+    calculate_nutrients_for_portion,
+    compute_daily_nutrition_summary,
+)
 
 logger = logging.getLogger("vitanex.nutrition")
 
-MEAL_ORDER = ["Breakfast", "Lunch", "Evening Snack", "Dinner"]
+MEAL_ORDER = ["Breakfast", "Lunch", "Snacks", "Dinner"]
+
+
+def _normalize_meal_display(raw_meal: Optional[str]) -> str:
+    clean = (raw_meal or "Breakfast").strip()
+    lower = clean.lower()
+    if lower in ("snacks", "snack", "evening snack"):
+        return "Snacks"
+    if lower == "breakfast":
+        return "Breakfast"
+    if lower == "lunch":
+        return "Lunch"
+    if lower == "dinner":
+        return "Dinner"
+    return clean
+
+
+def _parse_qty_and_unit_from_text(qty_raw: Any) -> tuple[float, str]:
+    if isinstance(qty_raw, (int, float)):
+        return float(qty_raw), "serving"
+    if isinstance(qty_raw, str):
+        m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(g|ml|serving|piece)?\b", qty_raw, re.IGNORECASE)
+        if m:
+            num = float(m.group(1))
+            u = (m.group(2) or "serving").lower()
+            return num, u
+    return 1.0, "serving"
+
+
+def _opt_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        return round(float(val), 1)
+    except (TypeError, ValueError):
+        return None
+
+
+def _strip_internal_reference(micros: Any) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    if not isinstance(micros, dict):
+        return {}, None
+    ref = micros.get("_reference") if isinstance(micros.get("_reference"), dict) else None
+    clean_micros = {k: v for k, v in micros.items() if k != "_reference"}
+    return clean_micros, ref
 
 
 def _format_entry(row: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalize database row fields for frontend compatibility."""
-    meal_type = row.get("meal_type") or "Breakfast"
-    quantity = row.get("quantity") or row.get("serving") or "1 serving"
-    fats_val = row.get("fats") if row.get("fats") is not None else row.get("fat")
+    """Normalize a `public.food_diary` row cleanly without fabricating missing nutrients."""
+    meal_type = _normalize_meal_display(row.get("meal_type"))
+    parsed_qty, parsed_unit = _parse_qty_and_unit_from_text(row.get("quantity"))
+    portion_qty = (
+        float(row["portion_quantity"])
+        if row.get("portion_quantity") is not None
+        else parsed_qty
+    )
+    unit = (row.get("unit") or parsed_unit or "serving").strip().lower()
+    display_serving = row.get("quantity")
+    if not display_serving or isinstance(display_serving, (int, float)):
+        qty_disp = f"{portion_qty:g}"
+        display_serving = f"{qty_disp} {unit}"
+
+    fats_raw = row.get("fats") if row.get("fats") is not None else row.get("fat")
+    clean_micros, reference_nutrition = _strip_internal_reference(row.get("micronutrients"))
+
     return {
         "id": row.get("id"),
         "user_id": row.get("user_id"),
         "food_name": row.get("food_name"),
         "name": row.get("food_name"),
+        "food_source": row.get("food_source") or "manual",
+        "food_external_id": row.get("food_external_id"),
         "meal_type": meal_type,
         "meal_category": meal_type,
-        "quantity": quantity,
-        "serving": quantity,
-        "calories": float(row.get("calories") or 0),
-        "protein": float(row.get("protein") or 0),
-        "carbohydrates": float(row.get("carbohydrates") or 0),
-        "carbs": float(row.get("carbohydrates") or 0),
-        "fats": float(fats_val or 0),
-        "fat": float(fats_val or 0),
-        "consumed_at": row.get("consumed_at"),
-        "consumption_date": row.get("consumed_at"),
+        "quantity": portion_qty,
+        "portion_quantity": portion_qty,
+        "unit": unit,
+        "serving": display_serving,
+        "calories": _opt_float(row.get("calories")),
+        "protein": _opt_float(row.get("protein")),
+        "carbohydrates": _opt_float(row.get("carbohydrates")),
+        "carbs": _opt_float(row.get("carbohydrates")),
+        "fat": _opt_float(fats_raw),
+        "fats": _opt_float(fats_raw),
+        "micronutrients": clean_micros,
+        "reference_nutrition": reference_nutrition,
+        "consumed_at": str(row.get("consumed_at") or "")[:10],
+        "consumption_date": str(row.get("consumed_at") or "")[:10],
+        "consumed_timestamp": row.get("consumed_timestamp") or row.get("created_at"),
         "created_at": row.get("created_at"),
+        "updated_at": row.get("updated_at") or row.get("created_at"),
     }
 
 
-def compute_totals(entries: List[Dict[str, Any]]) -> Dict[str, float]:
-    """Calculate exact nutritional totals from saved food diary records."""
-    totals = {"calories": 0.0, "protein": 0.0, "carbohydrates": 0.0, "fat": 0.0}
-    for item in entries:
-        totals["calories"] += float(item.get("calories") or 0)
-        totals["protein"] += float(item.get("protein") or 0)
-        totals["carbohydrates"] += float(item.get("carbohydrates") or 0)
-        totals["fat"] += float(item.get("fats") if item.get("fats") is not None else (item.get("fat") or 0))
-    return {k: round(v, 1) for k, v in totals.items()}
+def _is_missing_extended_column_error(err_msg: str) -> bool:
+    lower = err_msg.lower()
+    return (
+        "pgrst204" in lower
+        or "42703" in lower
+        or "schema cache" in lower
+        or "does not exist" in lower
+    ) and any(
+        col in lower
+        for col in (
+            "food_source",
+            "food_external_id",
+            "portion_quantity",
+            "micronutrients",
+            "consumed_timestamp",
+            "updated_at",
+            "unit",
+        )
+    )
+
+
+def _raise_if_schema_or_auth_error(err_msg: str) -> None:
+    lower = err_msg.lower()
+    if "pgrst301" in lower or "expected 3 parts in jwt" in lower or "jwt expired" in lower:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired authentication token. Please sign in again.",
+        )
+    if "pgrst205" in lower or ("food_diary" in lower and "not find" in lower):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database table 'public.food_diary' is missing in Supabase Cloud.",
+        )
+    if _is_missing_extended_column_error(err_msg):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The 'food_diary' table requires the Part 2 non-destructive ALTER TABLE columns "
+                "(food_source, food_external_id, unit, portion_quantity, micronutrients, consumed_timestamp, updated_at). "
+                "Please run the SQL migration in Supabase Dashboard -> SQL Editor."
+            ),
+        )
 
 
 class NutritionService:
@@ -60,8 +164,8 @@ class NutritionService:
     def get_food_diary(
         user: AuthenticatedUser, date_str: Optional[str] = None
     ) -> Dict[str, Any]:
-        """Fetch authenticated user's meals for a specific date from `public.food_diary`."""
-        target_date = date_str or datetime.now(timezone.utc).date().isoformat()
+        """Fetch authenticated user's meals and full nutritional summary for `date_str`."""
+        target_date = (date_str or datetime.now(timezone.utc).date().isoformat())[:10]
         supabase = get_authed_supabase_client(user.access_token)
 
         try:
@@ -77,11 +181,7 @@ class NutritionService:
         except Exception as exc:
             err_msg = str(exc)
             logger.error(f"[FoodDiary] Failed to query food_diary for {user.id}: {err_msg}")
-            if "PGRST205" in err_msg or "not find" in err_msg.lower():
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Database table 'public.food_diary' is missing in Supabase Cloud.",
-                )
+            _raise_if_schema_or_auth_error(err_msg)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to retrieve food diary entries.",
@@ -104,37 +204,110 @@ class NutritionService:
             if len(grouped[cat]) > 0
         ]
 
+        summary = compute_daily_nutrition_summary(rows)
         return {
             "date": target_date,
             "entries": rows,
             "meals": meal_groups,
-            "totals": compute_totals(rows),
+            "summary": summary,
+            "totals": {
+                "calories": summary["calories"],
+                "protein": summary["protein"],
+                "carbohydrates": summary["carbohydrates"],
+                "fat": summary["fat"],
+                "micronutrients": summary["micronutrients"],
+                "macros": summary["macros"],
+            },
+        }
+
+    @staticmethod
+    def get_daily_summary(
+        user: AuthenticatedUser, date_str: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """Return only the standardized nutritional summary for a date."""
+        diary = NutritionService.get_food_diary(user, date_str=date_str)
+        return {
+            "date": diary["date"],
+            **diary["summary"],
         }
 
     @staticmethod
     def add_entry(entry_data: Dict[str, Any], user: AuthenticatedUser) -> Dict[str, Any]:
-        """Insert a food diary entry owned by the authenticated user."""
+        """
+        Calculate proportional nutrients (when reference nutrition is present) and insert
+        a food diary entry strictly owned by `user.id`.
+        """
         supabase = get_authed_supabase_client(user.access_token)
 
-        meal_type = (entry_data.get("meal_type") or entry_data.get("meal_category") or "Breakfast").strip()
+        meal_type = _normalize_meal_display(
+            entry_data.get("meal_type") or entry_data.get("meal_category")
+        )
         consumed_at = (
             entry_data.get("consumed_at")
             or entry_data.get("consumption_date")
             or datetime.now(timezone.utc).date().isoformat()
-        )
-        quantity = (entry_data.get("quantity") or entry_data.get("serving") or "1 serving").strip()
-        fats_val = entry_data.get("fats") if entry_data.get("fats") is not None else entry_data.get("fat")
+        )[:10]
 
+        portion_qty = float(entry_data["quantity"])
+        unit = (entry_data.get("unit") or "serving").strip().lower()
+        serving_display = entry_data.get("serving") or f"{portion_qty:g} {unit}"
+
+        reference = entry_data.get("reference_nutrition")
+        calories = entry_data.get("calories")
+        protein = entry_data.get("protein")
+        carbohydrates = entry_data.get("carbohydrates")
+        fat = entry_data.get("fat") if entry_data.get("fat") is not None else entry_data.get("fats")
+        micros_payload: Dict[str, Any] = dict(entry_data.get("micronutrients") or {})
+
+        if isinstance(reference, dict):
+            try:
+                calc = calculate_nutrients_for_portion(reference, portion_qty, unit)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                )
+            calories = calc["calories"]
+            protein = calc["protein"]
+            carbohydrates = calc["carbohydrates"]
+            fat = calc["fat"]
+            micros_payload = dict(calc["micronutrients"])
+            micros_payload["_reference"] = reference
+        elif (entry_data.get("food_source") or "manual") == "manual":
+            # Build proportional reference from initial manual entry so future quantity edits scale accurately
+            base_ref = {
+                "base_quantity": portion_qty,
+                "base_unit": unit,
+                "serving_size": 1.0 if unit == "serving" else None,
+                "serving_unit": "serving" if unit == "serving" else None,
+                "piece_weight": 1.0 if unit == "piece" else None,
+                "piece_unit": "piece" if unit == "piece" else None,
+                "calories": calories,
+                "protein": protein,
+                "carbohydrates": carbohydrates,
+                "fat": fat,
+                "micronutrients": micros_payload,
+            }
+            micros_payload["_reference"] = base_ref
+
+        now_iso = datetime.now(timezone.utc).isoformat()
         payload = {
             "user_id": user.id,
             "food_name": entry_data["food_name"].strip(),
+            "food_source": entry_data.get("food_source") or "manual",
+            "food_external_id": entry_data.get("food_external_id"),
             "meal_type": meal_type,
-            "quantity": quantity,
-            "calories": float(entry_data.get("calories") or 0),
-            "protein": float(entry_data.get("protein") or 0),
-            "carbohydrates": float(entry_data.get("carbohydrates") or 0),
-            "fats": float(fats_val or 0),
+            "quantity": serving_display,
+            "portion_quantity": portion_qty,
+            "unit": unit,
+            "calories": float(calories) if calories is not None else None,
+            "protein": float(protein) if protein is not None else None,
+            "carbohydrates": float(carbohydrates) if carbohydrates is not None else None,
+            "fats": float(fat) if fat is not None else None,
+            "micronutrients": micros_payload,
             "consumed_at": consumed_at,
+            "consumed_timestamp": now_iso,
+            "updated_at": now_iso,
         }
 
         try:
@@ -142,14 +315,43 @@ class NutritionService:
             if res.data and len(res.data) > 0:
                 return _format_entry(res.data[0])
             raise RuntimeError("Insert returned empty response.")
+        except HTTPException:
+            raise
         except Exception as exc:
             err_msg = str(exc)
-            logger.error(f"[FoodDiary] Insert failed for {user.id}: {err_msg}")
-            if "PGRST205" in err_msg or "not find" in err_msg.lower():
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail="Database table 'public.food_diary' is missing in Supabase Cloud.",
+            if _is_missing_extended_column_error(err_msg):
+                logger.warning(
+                    f"[FoodDiary] Extended columns missing on public.food_diary; retrying core-column insert for {user.id}."
                 )
+                core_payload = {
+                    "user_id": payload["user_id"],
+                    "food_name": payload["food_name"],
+                    "meal_type": payload["meal_type"],
+                    "quantity": payload["quantity"],
+                    "calories": payload["calories"],
+                    "protein": payload["protein"],
+                    "carbohydrates": payload["carbohydrates"],
+                    "fats": payload["fats"],
+                    "consumed_at": payload["consumed_at"],
+                }
+                try:
+                    res = supabase.from_("food_diary").insert([core_payload]).execute()
+                    if res.data and len(res.data) > 0:
+                        formatted = _format_entry(res.data[0])
+                        formatted["schema_partial"] = True
+                        return formatted
+                except Exception as inner_exc:
+                    inner_msg = str(inner_exc)
+                    logger.error(f"[FoodDiary] Core-column fallback insert failed for {user.id}: {inner_msg}")
+                    if "23502" in inner_msg or "not-null constraint" in inner_msg.lower():
+                        raise HTTPException(
+                            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            detail="Database schema requires ALTER TABLE migration to store entries with unavailable nutrients.",
+                        )
+                    _raise_if_schema_or_auth_error(inner_msg)
+
+            logger.error(f"[FoodDiary] Insert failed for {user.id}: {err_msg}")
+            _raise_if_schema_or_auth_error(err_msg)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to save food diary entry.",
@@ -159,36 +361,113 @@ class NutritionService:
     def update_entry(
         entry_id: str, entry_data: Dict[str, Any], user: AuthenticatedUser
     ) -> Dict[str, Any]:
-        """Update a food diary item strictly owned by the authenticated user."""
+        """
+        Update a food diary item strictly owned by `user.id`.
+        Automatically recalculates macro & micronutrients proportionally when quantity or unit
+        changes and the entry stores its original reference basis.
+        """
         supabase = get_authed_supabase_client(user.access_token)
 
+        try:
+            existing_res = (
+                supabase.from_("food_diary")
+                .select("*")
+                .eq("id", entry_id)
+                .eq("user_id", user.id)
+                .limit(1)
+                .execute()
+            )
+            if not existing_res.data:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Food diary entry not found or access denied.",
+                )
+            existing_row = existing_res.data[0]
+        except HTTPException:
+            raise
+        except Exception as exc:
+            err_msg = str(exc)
+            logger.error(f"[FoodDiary] Pre-update lookup failed for {entry_id}: {err_msg}")
+            _raise_if_schema_or_auth_error(err_msg)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to locate food diary entry.",
+            )
+
+        existing_formatted = _format_entry(existing_row)
         update_payload: Dict[str, Any] = {}
-        if "food_name" in entry_data and entry_data["food_name"] is not None:
+
+        if entry_data.get("food_name") is not None:
             update_payload["food_name"] = entry_data["food_name"].strip()
         if entry_data.get("meal_type") or entry_data.get("meal_category"):
-            update_payload["meal_type"] = (
+            update_payload["meal_type"] = _normalize_meal_display(
                 entry_data.get("meal_type") or entry_data.get("meal_category")
-            ).strip()
-        if entry_data.get("quantity") is not None or entry_data.get("serving") is not None:
-            update_payload["quantity"] = (
-                entry_data.get("quantity") or entry_data.get("serving")
-            ).strip()
-        for num_field in ("calories", "protein", "carbohydrates"):
-            if num_field in entry_data and entry_data[num_field] is not None:
-                update_payload[num_field] = float(entry_data[num_field])
-        if entry_data.get("fats") is not None or entry_data.get("fat") is not None:
-            fats_val = entry_data.get("fats") if entry_data.get("fats") is not None else entry_data.get("fat")
-            update_payload["fats"] = float(fats_val)
+            )
         if entry_data.get("consumed_at") or entry_data.get("consumption_date"):
             update_payload["consumed_at"] = (
                 entry_data.get("consumed_at") or entry_data.get("consumption_date")
-            )
+            )[:10]
+
+        new_qty = (
+            float(entry_data["quantity"])
+            if entry_data.get("quantity") is not None
+            else existing_formatted["portion_quantity"]
+        )
+        new_unit = (
+            entry_data["unit"].strip().lower()
+            if entry_data.get("unit") is not None
+            else existing_formatted["unit"]
+        )
+        qty_or_unit_changed = (
+            entry_data.get("quantity") is not None or entry_data.get("unit") is not None
+        )
+
+        if qty_or_unit_changed:
+            update_payload["portion_quantity"] = new_qty
+            update_payload["unit"] = new_unit
+            update_payload["quantity"] = entry_data.get("serving") or f"{new_qty:g} {new_unit}"
+
+        explicit_macro_override = any(
+            k in entry_data for k in ("calories", "protein", "carbohydrates", "fat", "fats")
+        )
+        ref = existing_formatted.get("reference_nutrition")
+
+        if qty_or_unit_changed and ref and not explicit_macro_override:
+            try:
+                calc = calculate_nutrients_for_portion(ref, new_qty, new_unit)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=str(exc),
+                )
+            update_payload["calories"] = calc["calories"]
+            update_payload["protein"] = calc["protein"]
+            update_payload["carbohydrates"] = calc["carbohydrates"]
+            update_payload["fats"] = calc["fat"]
+            micros = dict(calc["micronutrients"])
+            micros["_reference"] = ref
+            update_payload["micronutrients"] = micros
+        else:
+            for field in ("calories", "protein", "carbohydrates"):
+                if field in entry_data:
+                    val = entry_data[field]
+                    update_payload[field] = float(val) if val is not None else None
+            if "fat" in entry_data or "fats" in entry_data:
+                fat_val = entry_data.get("fat") if "fat" in entry_data else entry_data.get("fats")
+                update_payload["fats"] = float(fat_val) if fat_val is not None else None
+            if "micronutrients" in entry_data and entry_data["micronutrients"] is not None:
+                micros = dict(entry_data["micronutrients"])
+                if ref:
+                    micros["_reference"] = ref
+                update_payload["micronutrients"] = micros
 
         if not update_payload:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No valid fields provided for update.",
             )
+
+        update_payload["updated_at"] = datetime.now(timezone.utc).isoformat()
 
         try:
             res = (
@@ -207,7 +486,34 @@ class NutritionService:
         except HTTPException:
             raise
         except Exception as exc:
-            logger.error(f"[FoodDiary] Update failed for {entry_id}: {exc}")
+            err_msg = str(exc)
+            if _is_missing_extended_column_error(err_msg):
+                logger.warning(
+                    f"[FoodDiary] Extended columns missing on public.food_diary; retrying core-column update for {entry_id}."
+                )
+                core_update = {
+                    k: v
+                    for k, v in update_payload.items()
+                    if k in ("food_name", "meal_type", "quantity", "calories", "protein", "carbohydrates", "fats", "consumed_at")
+                }
+                if core_update:
+                    try:
+                        res = (
+                            supabase.from_("food_diary")
+                            .update(core_update)
+                            .eq("id", entry_id)
+                            .eq("user_id", user.id)
+                            .execute()
+                        )
+                        if res.data:
+                            formatted = _format_entry(res.data[0])
+                            formatted["schema_partial"] = True
+                            return formatted
+                    except Exception as inner_exc:
+                        _raise_if_schema_or_auth_error(str(inner_exc))
+
+            logger.error(f"[FoodDiary] Update failed for {entry_id}: {err_msg}")
+            _raise_if_schema_or_auth_error(err_msg)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to update food diary entry.",
@@ -215,7 +521,7 @@ class NutritionService:
 
     @staticmethod
     def delete_entry(entry_id: str, user: AuthenticatedUser) -> bool:
-        """Delete a food diary item strictly owned by the authenticated user."""
+        """Delete a food diary item strictly owned by `user.id`."""
         supabase = get_authed_supabase_client(user.access_token)
 
         try:

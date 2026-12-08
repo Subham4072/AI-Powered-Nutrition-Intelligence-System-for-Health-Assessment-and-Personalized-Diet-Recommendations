@@ -30,8 +30,12 @@ async function attemptSessionRefresh() {
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
     })
-      .then((res) => res.ok)
-      .catch(() => false)
+      .then((res) => {
+        if (res.ok) return 'ok';
+        if (res.status === 401 || res.status === 403) return 'unauthenticated';
+        return 'error';
+      })
+      .catch(() => 'error')
       .finally(() => {
         refreshPromise = null;
       });
@@ -69,11 +73,13 @@ async function request(endpoint, options = {}, retryOn401 = true) {
       endpoint.startsWith('/api/auth/refresh');
 
     if (response.status === 401 && retryOn401 && !isAuthRoute) {
-      const refreshed = await attemptSessionRefresh();
-      if (refreshed) {
+      const refreshStatus = await attemptSessionRefresh();
+      if (refreshStatus === 'ok') {
         return request(endpoint, options, false);
       }
-      window.dispatchEvent(new CustomEvent('vitanex:unauthorized'));
+      if (refreshStatus === 'unauthenticated') {
+        window.dispatchEvent(new CustomEvent('vitanex:unauthorized'));
+      }
     }
 
     let data = null;
@@ -199,8 +205,14 @@ export const symptomAssessmentAPI = {
   delete: (id) => api.delete(`/api/symptom-assessment/${id}`),
 };
 
+export const foodsAPI = {
+  search: (q, source = 'all') => api.get('/api/foods/search', { q, source }),
+  getDetails: (foodId) => api.get(`/api/foods/${encodeURIComponent(foodId)}`),
+};
+
 export const foodDiaryAPI = {
   getDaily: (dateStr) => api.get('/api/food-diary', dateStr ? { date: dateStr } : null),
+  getSummary: (dateStr) => api.get('/api/food-diary/summary', dateStr ? { date: dateStr } : null),
   addEntry: (entryData) => api.post('/api/food-diary', entryData),
   updateEntry: (id, entryData) => api.put(`/api/food-diary/${id}`, entryData),
   deleteEntry: (id) => api.delete(`/api/food-diary/${id}`),

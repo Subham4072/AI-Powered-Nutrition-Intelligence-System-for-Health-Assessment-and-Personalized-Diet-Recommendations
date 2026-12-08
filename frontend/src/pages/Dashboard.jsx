@@ -21,7 +21,8 @@ import StatCard from '../components/StatCard';
 import ProgressBar from '../components/ProgressBar';
 import { NutrientIntakeChart, MacroDistributionChart } from '../components/NutritionChart';
 import { useAuth } from '../context/AuthContext';
-import { dashboardAPI } from '../services/api';
+import { useNutritionCache } from '../context/NutritionCacheContext';
+import { getLocalDateIso } from '../utils/dateUtils';
 import nutritionCharacterImg from '../assets/nutrition-character.png';
 
 const STAT_ICONS = {
@@ -34,6 +35,7 @@ const STAT_ICONS = {
 const MEAL_ICONS = {
   Breakfast: Sunrise,
   Lunch: Sun,
+  Snacks: Coffee,
   'Evening Snack': Coffee,
   Dinner: Moon,
 };
@@ -47,23 +49,24 @@ function getGreeting() {
 
 export default function Dashboard() {
   const { user, profile } = useAuth();
-  const [summary, setSummary] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const { fetchDashboardSummary, getCachedDashboard } = useNutritionCache();
+  const todayIso = getLocalDateIso();
+  const cachedSummary = getCachedDashboard(todayIso);
+  const [summary, setSummary] = useState(cachedSummary);
+  const [isLoading, setIsLoading] = useState(!cachedSummary);
 
   useEffect(() => {
     let active = true;
-    setIsLoading(true);
-    const todayIso = new Date().toISOString().split('T')[0];
+    if (!cachedSummary) setIsLoading(true);
 
-    dashboardAPI
-      .getSummary(todayIso)
-      .then((res) => {
+    fetchDashboardSummary(todayIso)
+      .then((data) => {
         if (active) {
-          setSummary(res?.data || null);
+          setSummary(data || null);
         }
       })
       .catch(() => {
-        if (active) setSummary(null);
+        if (active && !cachedSummary) setSummary(null);
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -72,7 +75,7 @@ export default function Dashboard() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [todayIso, fetchDashboardSummary, cachedSummary]);
 
   const activeProfile = summary?.profile || profile || {};
   const displayName =

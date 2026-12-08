@@ -29,13 +29,30 @@ def get_food_diary(
     )
 
 
+@router.get("/summary", summary="Get Daily Nutritional Summary (Macros & Micronutrients)")
+def get_food_diary_summary(
+    date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """
+    Return macronutrient and micronutrient totals (distinguishing complete, partial, and unavailable)
+    for the authenticated user on a given date.
+    """
+    summary = NutritionService.get_daily_summary(current_user, date_str=date)
+    return standard_response(
+        status="success",
+        message="Daily nutritional summary retrieved successfully",
+        data=summary,
+    )
+
+
 @router.post("", summary="Add Food Item to Diary", status_code=status.HTTP_201_CREATED)
 def add_food_entry(
     payload: FoodDiaryCreate,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Log a new food item into the authenticated user's food diary.
+    Log a new food item with portion & proportional nutrient calculation into the user's diary.
     """
     created = NutritionService.add_entry(payload.model_dump(), current_user)
     return standard_response(
@@ -53,13 +70,14 @@ def update_food_entry(
 ):
     """
     Update an existing food diary item owned by the authenticated user.
+    Recalculates nutrients proportionally when quantity or unit is edited.
     """
     updated = NutritionService.update_entry(
         entry_id, payload.model_dump(exclude_unset=True), current_user
     )
     return standard_response(
         status="success",
-        message=f"Food entry '{entry_id}' updated successfully",
+        message=f"Food entry '{updated['food_name']}' updated successfully",
         data=updated,
     )
 

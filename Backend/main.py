@@ -69,6 +69,7 @@ from routes.health_profile import router as health_profile_router, profile_route
 from routes.dashboard import router as dashboard_router
 from routes.symptom_assessment import router as symptom_assessment_router
 from routes.food_diary import router as food_diary_router
+from routes.foods import router as foods_router
 from routes.blood_reports import router as blood_reports_router
 from routes.recommendations import router as recommendations_router
 
@@ -80,6 +81,7 @@ app.include_router(health_profile_router, prefix="/api")
 app.include_router(dashboard_router, prefix="/api")
 app.include_router(symptom_assessment_router, prefix="/api")
 app.include_router(food_diary_router, prefix="/api")
+app.include_router(foods_router, prefix="/api")
 app.include_router(blood_reports_router, prefix="/api")
 app.include_router(recommendations_router, prefix="/api")
 
@@ -104,4 +106,13 @@ if __name__ == "__main__":
 
     port = int(os.getenv("PORT", 8000))
     host = os.getenv("HOST", "127.0.0.1")
-    uvicorn.run("main:app", host=host, port=port, reload=True, app_dir=str(BACKEND_DIR))
+    uvicorn.run(
+        "main:app",
+        host=host,
+        port=port,
+        reload=True,
+        app_dir=str(BACKEND_DIR),
+        reload_dirs=[str(BACKEND_DIR)],
+        reload_excludes=["__pycache__", "*.pyc", ".venv"],
+        timeout_keep_alive=65,
+    )

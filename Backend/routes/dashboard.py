@@ -92,6 +92,7 @@ def get_dashboard_summary(
             "profile": profile,
             "targets": targets,
             "totals": diary["totals"],
+            "summary": diary["summary"],
             "meals": diary["meals"],
             "entries_count": len(diary["entries"]),
             "reports_count": reports_count,
