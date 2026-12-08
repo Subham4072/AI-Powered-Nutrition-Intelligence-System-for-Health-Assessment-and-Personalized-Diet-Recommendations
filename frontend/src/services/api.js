@@ -86,8 +86,19 @@ async function request(endpoint, options = {}, retryOn401 = true) {
     }
 
     if (!response.ok) {
-      const errorMessage =
-        data?.detail || data?.message || `HTTP ${response.status}: Request failed`;
+      let errorMessage = `HTTP ${response.status}: Request failed`;
+      if (Array.isArray(data?.detail) && data.detail.length > 0) {
+        errorMessage = data.detail
+          .map((item) => {
+            const raw = item?.msg || 'Invalid input';
+            return raw.replace(/^Value error,\s*/i, '');
+          })
+          .join('; ');
+      } else if (typeof data?.detail === 'string' && data.detail.trim()) {
+        errorMessage = data.detail;
+      } else if (typeof data?.message === 'string' && data.message.trim()) {
+        errorMessage = data.message;
+      }
       throw new ApiError(errorMessage, response.status, data);
     }
 
@@ -165,6 +176,8 @@ export const authAPI = {
 
 export const profileAPI = {
   getMe: () => api.get('/api/profile/me'),
+  getStatus: () => api.get('/api/profile/status'),
+  create: (profileData) => api.post('/api/profile', profileData),
   setup: (profileData) => api.post('/api/profile/setup', profileData),
   updateMe: (profileData) => api.put('/api/profile/me', profileData),
 };

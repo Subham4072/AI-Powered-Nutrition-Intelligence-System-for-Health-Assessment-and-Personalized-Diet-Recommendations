@@ -10,12 +10,23 @@ Zero hardcoded demonstration defaults are returned as real user data.
 
 import logging
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from fastapi import HTTPException, status
 from services.supabase_service import get_authed_supabase_client
 from utils.auth_deps import AuthenticatedUser
 
 logger = logging.getLogger("vitanex.health")
+
+REQUIRED_ONBOARDING_FIELDS = (
+    "full_name",
+    "age",
+    "gender",
+    "height",
+    "weight",
+    "dietary_preference",
+    "health_goal",
+    "activity_level",
+)
 
 
 def normalize_measurements(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -64,6 +75,17 @@ def compute_bmi(height_cm: Optional[float], weight_kg: Optional[float]) -> Dict[
 def format_profile_response(row: Dict[str, Any], user: AuthenticatedUser) -> Dict[str, Any]:
     """Normalize `public.profiles` row for API consumers."""
     bmi_info = compute_bmi(row.get("height"), row.get("weight"))
+    allergies = row.get("allergies") or row.get("food_allergies") or []
+    restrictions = (
+        row.get("restrictions")
+        or row.get("dietary_restrictions")
+        or row.get("food_restrictions")
+        or []
+    )
+    medical_conditions = row.get("medical_conditions") or []
+    health_concerns = row.get("health_concerns") or []
+    additional_info = row.get("additional_information") or row.get("additional_notes")
+
     return {
         "id": row.get("id") or user.id,
         "user_id": row.get("id") or user.id,
@@ -77,23 +99,49 @@ def format_profile_response(row: Dict[str, Any], user: AuthenticatedUser) -> Dic
         "height_unit": row.get("height_unit") or "cm",
         "weight": float(row["weight"]) if row.get("weight") is not None else None,
         "weight_unit": row.get("weight_unit") or "kg",
+        "medical_conditions": medical_conditions,
+        "health_concerns": health_concerns,
         "dietary_preference": row.get("dietary_preference"),
         "health_goal": row.get("health_goal"),
         "activity_level": row.get("activity_level"),
-        "food_allergies": row.get("allergies") or [],
-        "allergies": row.get("allergies") or [],
+        "food_allergies": allergies,
+        "allergies": allergies,
         "other_allergy": row.get("other_allergy"),
-        "food_restrictions": row.get("restrictions") or row.get("food_restrictions") or [],
-        "restrictions": row.get("restrictions") or row.get("food_restrictions") or [],
+        "food_restrictions": restrictions,
+        "dietary_restrictions": restrictions,
+        "restrictions": restrictions,
         "other_restriction": row.get("other_restriction"),
-        "additional_notes": row.get("additional_information"),
-        "additional_information": row.get("additional_information"),
+        "additional_notes": additional_info,
+        "additional_information": additional_info,
         "onboarding_completed": bool(row.get("onboarding_completed", False)),
         "profile_completed": bool(row.get("onboarding_completed", False)),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at"),
         **bmi_info,
     }
+
+
+def _missing_fields_from_row(row: Optional[Dict[str, Any]]) -> List[str]:
+    if not row:
+        return list(REQUIRED_ONBOARDING_FIELDS)
+    missing: List[str] = []
+    for field in REQUIRED_ONBOARDING_FIELDS:
+        val = row.get(field)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            missing.append(field)
+    return missing
+
+
+def _is_missing_optional_health_column_error(err_msg: str) -> bool:
+    lower = err_msg.lower()
+    mentions_col = "medical_conditions" in lower or "health_concerns" in lower
+    is_schema_err = (
+        "pgrst204" in lower
+        or "42703" in lower
+        or "schema cache" in lower
+        or "does not exist" in lower
+    )
+    return mentions_col and is_schema_err
 
 
 class HealthService:
@@ -113,7 +161,7 @@ class HealthService:
             if res.data and len(res.data) > 0:
                 return format_profile_response(res.data[0], user)
 
-            # User exists in auth.users but has not completed profile row yet
+            # User exists in auth.users but has not saved profile row yet
             return format_profile_response(
                 {
                     "id": user.id,
@@ -125,7 +173,7 @@ class HealthService:
         except Exception as exc:
             err_msg = str(exc)
             logger.error(f"[Profile] Failed to query 'profiles' for user {user.id}: {err_msg}")
-            if "PGRST205" in err_msg or "profiles" in err_msg and "not find" in err_msg.lower():
+            if "PGRST205" in err_msg or ("profiles" in err_msg and "not find" in err_msg.lower()):
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="Database table 'public.profiles' is missing in Supabase Cloud.",
@@ -133,6 +181,42 @@ class HealthService:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to retrieve user health profile.",
+            )
+
+    @staticmethod
+    def get_profile_status(user: AuthenticatedUser) -> Dict[str, Any]:
+        """Return onboarding completion status and missing required fields for `user.id`."""
+        supabase = get_authed_supabase_client(user.access_token)
+        try:
+            res = (
+                supabase.from_("profiles")
+                .select("*")
+                .eq("id", user.id)
+                .limit(1)
+                .execute()
+            )
+            row = res.data[0] if res.data else None
+            profile_exists = row is not None
+            completed = bool(row.get("onboarding_completed", False)) if row else False
+            missing_fields = _missing_fields_from_row(row)
+            return {
+                "user_id": user.id,
+                "profile_exists": profile_exists,
+                "onboarding_completed": completed,
+                "profile_completed": completed,
+                "missing_required_fields": missing_fields,
+            }
+        except Exception as exc:
+            err_msg = str(exc)
+            logger.error(f"[Profile] Status check failed for user {user.id}: {err_msg}")
+            if "PGRST205" in err_msg or ("profiles" in err_msg and "not find" in err_msg.lower()):
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Database table 'public.profiles' is missing in Supabase Cloud.",
+                )
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to check profile onboarding status.",
             )
 
     @staticmethod
@@ -179,36 +263,71 @@ class HealthService:
             or "User"
         )
 
+        # Normalize aliases cleanly
+        incoming_allergies = normalized.get("food_allergies")
+        if incoming_allergies is None:
+            incoming_allergies = normalized.get("allergies")
+
+        incoming_restrictions = normalized.get("food_restrictions")
+        if incoming_restrictions is None:
+            incoming_restrictions = normalized.get("dietary_restrictions")
+        if incoming_restrictions is None:
+            incoming_restrictions = normalized.get("restrictions")
+
+        incoming_notes = normalized.get("additional_notes")
+        if incoming_notes is None:
+            incoming_notes = normalized.get("additional_information")
+
+        medical_conditions = normalized.get("medical_conditions")
+        if medical_conditions is None:
+            medical_conditions = existing_row.get("medical_conditions") or []
+
+        health_concerns = normalized.get("health_concerns")
+        if health_concerns is None:
+            health_concerns = existing_row.get("health_concerns") or []
+
+        allergies = (
+            incoming_allergies
+            if incoming_allergies is not None
+            else (existing_row.get("allergies") or [])
+        )
+        restrictions = (
+            incoming_restrictions
+            if incoming_restrictions is not None
+            else (existing_row.get("restrictions") or [])
+        )
+
+        raw_dob = normalized.get("dob") if "dob" in normalized else existing_row.get("dob")
+        clean_dob = raw_dob.strip() if isinstance(raw_dob, str) and raw_dob.strip() else None
+
         db_payload: Dict[str, Any] = {
             "id": user.id,
             "full_name": full_name.strip(),
             "age": normalized.get("age", existing_row.get("age")),
             "gender": normalized.get("gender", existing_row.get("gender")),
-            "dob": normalized.get("dob", existing_row.get("dob")),
+            "dob": clean_dob,
             "height": normalized.get("height", existing_row.get("height")),
             "height_unit": normalized.get("height_unit", existing_row.get("height_unit") or "cm"),
             "weight": normalized.get("weight", existing_row.get("weight")),
             "weight_unit": normalized.get("weight_unit", existing_row.get("weight_unit") or "kg"),
+            "medical_conditions": medical_conditions,
+            "health_concerns": health_concerns,
             "dietary_preference": normalized.get(
                 "dietary_preference", existing_row.get("dietary_preference")
             ),
             "health_goal": normalized.get("health_goal", existing_row.get("health_goal")),
             "activity_level": normalized.get("activity_level", existing_row.get("activity_level")),
-            "allergies": normalized.get(
-                "food_allergies",
-                normalized.get("allergies", existing_row.get("allergies") or []),
-            ),
+            "allergies": allergies,
             "other_allergy": normalized.get("other_allergy", existing_row.get("other_allergy")),
-            "restrictions": normalized.get(
-                "food_restrictions",
-                normalized.get("restrictions", existing_row.get("restrictions") or []),
-            ),
+            "restrictions": restrictions,
             "other_restriction": normalized.get(
                 "other_restriction", existing_row.get("other_restriction")
             ),
-            "additional_information": normalized.get(
-                "additional_notes",
-                normalized.get("additional_information", existing_row.get("additional_information")),
+            "additional_information": (
+                incoming_notes.strip() if isinstance(incoming_notes, str) else (
+                    incoming_notes if "additional_notes" in normalized or "additional_information" in normalized
+                    else existing_row.get("additional_information")
+                )
             ),
             "onboarding_completed": bool(
                 normalized.get(
@@ -229,7 +348,33 @@ class HealthService:
                 return format_profile_response(res.data[0], user)
             return format_profile_response(db_payload, user)
         except Exception as exc:
-            logger.error(f"[Profile] Failed to save profile for user {user.id}: {exc}")
+            err_msg = str(exc)
+            if _is_missing_optional_health_column_error(err_msg):
+                # Allow saving if medical_conditions & health_concerns are empty; refuse if non-empty
+                if not medical_conditions and not health_concerns:
+                    fallback_payload = dict(db_payload)
+                    fallback_payload.pop("medical_conditions", None)
+                    fallback_payload.pop("health_concerns", None)
+                    try:
+                        res = (
+                            supabase.from_("profiles")
+                            .upsert(fallback_payload, on_conflict="id")
+                            .execute()
+                        )
+                        if res.data and len(res.data) > 0:
+                            return format_profile_response(res.data[0], user)
+                        return format_profile_response(fallback_payload, user)
+                    except Exception as inner_exc:
+                        logger.error(f"[Profile] Fallback save failed for user {user.id}: {inner_exc}")
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        "Columns 'medical_conditions' / 'health_concerns' are not yet added to 'public.profiles' "
+                        "in Supabase. Please run the ALTER TABLE SQL in Supabase SQL Editor."
+                    ),
+                )
+
+            logger.error(f"[Profile] Failed to save profile for user {user.id}: {err_msg}")
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to save user health profile to database.",

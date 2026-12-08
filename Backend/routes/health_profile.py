@@ -2,9 +2,13 @@
 Authenticated Health Profile & Onboarding API Routes.
 
 Exposes:
-- `/api/profile/me` (GET, PUT)
-- `/api/profile/setup` (POST)
+- `GET  /api/profile/me`      - Retrieve authenticated user's profile
+- `GET  /api/profile/status`  - Check onboarding completion status
+- `POST /api/profile`         - Create / complete authenticated user's profile
+- `POST /api/profile/setup`   - Alias for completing onboarding setup
+- `PUT  /api/profile/me`      - Update authenticated user's profile
 - `/api/health-profile` (GET, POST, PUT /{profile_id}) for compatibility
+
 All routes enforce JWT verification and scope data strictly to `current_user.id`.
 """
 
@@ -32,6 +36,24 @@ def get_health_profile(current_user: AuthenticatedUser = Depends(get_current_use
     )
 
 
+@profile_router.get("/status", summary="Check Onboarding Profile Status")
+def get_profile_status(current_user: AuthenticatedUser = Depends(get_current_user)):
+    """
+    Check whether the authenticated user's onboarding profile is complete.
+    """
+    status_info = HealthService.get_profile_status(current_user)
+    return standard_response(
+        status="success",
+        message="Profile status retrieved successfully",
+        data=status_info,
+    )
+
+
+@profile_router.post(
+    "",
+    summary="Create Authenticated User Health Profile",
+    status_code=status.HTTP_201_CREATED,
+)
 @profile_router.post(
     "/setup",
     summary="Complete Onboarding Profile Setup",
@@ -43,10 +65,10 @@ def create_health_profile(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Save onboarding profile details for the authenticated user and mark `onboarding_completed = True`.
+    Create or complete the health profile for the authenticated user and mark `onboarding_completed = True`.
     """
     saved = HealthService.save_profile(
-        payload.model_dump(),
+        payload.model_dump(exclude_unset=False),
         current_user,
         mark_completed=True,
     )

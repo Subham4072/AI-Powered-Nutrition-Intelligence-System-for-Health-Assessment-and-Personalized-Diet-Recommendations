@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   Loader2,
   Sparkles,
   LogOut,
+  AlertCircle,
 } from 'lucide-react';
 import VitanexLogo from '../components/VitanexLogo';
 import StepIndicator from '../components/onboarding/StepIndicator';
@@ -16,16 +17,44 @@ import ProfileReview from '../components/onboarding/ProfileReview';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 
+function splitOtherTag(list = []) {
+  const cleanList = [];
+  let otherVal = '';
+  (list || []).forEach((item) => {
+    if (typeof item === 'string' && item.startsWith('Other: ')) {
+      cleanList.push('Other');
+      otherVal = item.slice(7).trim();
+    } else {
+      cleanList.push(item);
+    }
+  });
+  return { list: cleanList, otherVal };
+}
+
+function mergeOtherTag(list = [], otherText = '') {
+  const cleanOther = (otherText || '').trim();
+  const filtered = (list || []).filter((item) => item !== 'Other');
+  if ((list || []).includes('Other')) {
+    filtered.push(cleanOther ? `Other: ${cleanOther}` : 'Other');
+  }
+  return filtered;
+}
+
 export default function ProfileSetup() {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const { user, profile, saveOnboardingProfile, logout } = useAuth();
+  const submitLockRef = useRef(false);
 
   const [currentStep, setCurrentStep] = useState(1);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isConfirmed, setIsConfirmed] = useState(false);
   const [confirmError, setConfirmError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [errors, setErrors] = useState({});
+
+  const parsedMedical = splitOtherTag(profile?.medicalConditions || []);
+  const parsedConcerns = splitOtherTag(profile?.healthConcerns || []);
 
   const [formData, setFormData] = useState({
     fullName: user?.full_name || profile?.fullName || '',
@@ -36,6 +65,10 @@ export default function ProfileSetup() {
     weight: profile?.weightKg ? String(profile.weightKg) : '',
     weightUnit: profile?.weightUnit || 'kg',
     dob: profile?.dob || '',
+    medicalConditions: parsedMedical.list,
+    otherMedicalCondition: parsedMedical.otherVal,
+    healthConcerns: parsedConcerns.list,
+    otherHealthConcern: parsedConcerns.otherVal,
     dietaryPreference: profile?.dietaryPreference || '',
     healthGoal: profile?.healthGoal || '',
     activityLevel: profile?.activityLevel || '',
@@ -107,6 +140,52 @@ export default function ProfileSetup() {
     });
   };
 
+  const handleToggleMedicalCondition = (condition) => {
+    setFormData((prev) => {
+      if (condition === 'None') {
+        const already = prev.medicalConditions.includes('None');
+        return {
+          ...prev,
+          medicalConditions: already ? [] : ['None'],
+          otherMedicalCondition: '',
+        };
+      }
+      const withoutNone = prev.medicalConditions.filter((item) => item !== 'None');
+      const exists = withoutNone.includes(condition);
+      const next = exists
+        ? withoutNone.filter((item) => item !== condition)
+        : [...withoutNone, condition];
+      return {
+        ...prev,
+        medicalConditions: next,
+        otherMedicalCondition: next.includes('Other') ? prev.otherMedicalCondition : '',
+      };
+    });
+  };
+
+  const handleToggleHealthConcern = (concern) => {
+    setFormData((prev) => {
+      if (concern === 'None') {
+        const already = prev.healthConcerns.includes('None');
+        return {
+          ...prev,
+          healthConcerns: already ? [] : ['None'],
+          otherHealthConcern: '',
+        };
+      }
+      const withoutNone = prev.healthConcerns.filter((item) => item !== 'None');
+      const exists = withoutNone.includes(concern);
+      const next = exists
+        ? withoutNone.filter((item) => item !== concern)
+        : [...withoutNone, concern];
+      return {
+        ...prev,
+        healthConcerns: next,
+        otherHealthConcern: next.includes('Other') ? prev.otherHealthConcern : '',
+      };
+    });
+  };
+
   const validateStep1 = () => {
     const nextErrors = {};
 
@@ -117,10 +196,10 @@ export default function ProfileSetup() {
     }
 
     const ageNum = Number(formData.age);
-    if (!formData.age || Number.isNaN(ageNum)) {
-      nextErrors.age = 'Age is required.';
-    } else if (ageNum < 10 || ageNum > 110) {
-      nextErrors.age = 'Please enter a valid age between 10 and 110.';
+    if (!formData.age || Number.isNaN(ageNum) || !Number.isInteger(ageNum)) {
+      nextErrors.age = 'Please enter a valid whole-number age.';
+    } else if (ageNum < 10 || ageNum > 120) {
+      nextErrors.age = 'Please enter a valid age between 10 and 120.';
     }
 
     if (!formData.gender) {
@@ -129,16 +208,16 @@ export default function ProfileSetup() {
 
     const heightNum = Number(formData.height);
     if (!formData.height || Number.isNaN(heightNum) || heightNum <= 0) {
-      nextErrors.height = 'Height is required.';
-    } else if (formData.heightUnit === 'cm' && (heightNum < 100 || heightNum > 250)) {
-      nextErrors.height = 'Height in cm should be between 100 and 250.';
-    } else if (formData.heightUnit === 'ft' && (heightNum < 3.3 || heightNum > 8.2)) {
-      nextErrors.height = 'Height in ft should be between 3.3 and 8.2.';
+      nextErrors.height = 'Height must be a valid positive number.';
+    } else if (formData.heightUnit === 'cm' && (heightNum < 90 || heightNum > 250)) {
+      nextErrors.height = 'Height in cm should be between 90 and 250.';
+    } else if (formData.heightUnit === 'ft' && (heightNum < 3.0 || heightNum > 8.5)) {
+      nextErrors.height = 'Height in ft should be between 3.0 and 8.5.';
     }
 
     const weightNum = Number(formData.weight);
     if (!formData.weight || Number.isNaN(weightNum) || weightNum <= 0) {
-      nextErrors.weight = 'Current weight is required.';
+      nextErrors.weight = 'Weight must be a valid positive number.';
     } else if (formData.weightUnit === 'kg' && (weightNum < 25 || weightNum > 300)) {
       nextErrors.weight = 'Weight in kg should be between 25 and 300.';
     } else if (formData.weightUnit === 'lbs' && (weightNum < 55 || weightNum > 660)) {
@@ -209,6 +288,8 @@ export default function ProfileSetup() {
   };
 
   const handleCompleteProfile = async () => {
+    if (submitLockRef.current || isSubmitting) return;
+
     if (!validateStep1()) {
       setCurrentStep(1);
       return;
@@ -228,11 +309,17 @@ export default function ProfileSetup() {
       return;
     }
 
+    submitLockRef.current = true;
     setConfirmError('');
+    setSubmitError('');
     setIsSubmitting(true);
+
+    const medicalList = mergeOtherTag(formData.medicalConditions, formData.otherMedicalCondition);
+    const concernList = mergeOtherTag(formData.healthConcerns, formData.otherHealthConcern);
 
     const payload = {
       name: formData.fullName.trim(),
+      full_name: formData.fullName.trim(),
       age: Number(formData.age),
       gender: formData.gender,
       dob: formData.dob || null,
@@ -240,12 +327,15 @@ export default function ProfileSetup() {
       height_unit: formData.heightUnit,
       weight: Number(formData.weight),
       weight_unit: formData.weightUnit,
+      medical_conditions: medicalList,
+      health_concerns: concernList,
       dietary_preference: formData.dietaryPreference,
       health_goal: formData.healthGoal,
       activity_level: formData.activityLevel,
       food_allergies: formData.foodAllergies,
       other_allergy: formData.otherAllergy.trim() || null,
       food_restrictions: formData.foodRestrictions,
+      dietary_restrictions: formData.foodRestrictions,
       other_restriction: formData.otherRestriction.trim() || null,
       additional_notes: formData.additionalNotes.trim() || null,
       profile_completed: true,
@@ -260,12 +350,15 @@ export default function ProfileSetup() {
       });
       navigate('/dashboard', { replace: true });
     } catch (err) {
+      const errText = err.message || 'Could not save your health profile.';
+      setSubmitError(errText);
       showToast({
         title: 'Profile Save Failed',
-        message: err.message || 'Could not save your health profile.',
+        message: errText,
         type: 'error',
       });
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -340,6 +433,8 @@ export default function ProfileSetup() {
               onChange={handleFieldChange}
               onToggleAllergy={handleToggleAllergy}
               onToggleRestriction={handleToggleRestriction}
+              onToggleMedicalCondition={handleToggleMedicalCondition}
+              onToggleHealthConcern={handleToggleHealthConcern}
             />
           )}
 
@@ -354,6 +449,16 @@ export default function ProfileSetup() {
               }}
               onEditStep={handleEditStep}
             />
+          )}
+
+          {submitError && (
+            <div
+              role="alert"
+              className="mt-5 flex items-center gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
           )}
 
           {/* Footer Step Navigation Controls */}
@@ -392,12 +497,12 @@ export default function ProfileSetup() {
                   {isSubmitting ? (
                     <>
                       <Loader2 className="h-4.5 w-4.5 animate-spin" aria-hidden="true" />
-                      <span>Completing Profile...</span>
+                      <span>Saving Profile...</span>
                     </>
                   ) : (
                     <>
                       <CheckCircle2 className="h-4.5 w-4.5" aria-hidden="true" />
-                      <span>Complete Profile</span>
+                      <span>Save Profile</span>
                     </>
                   )}
                 </button>

@@ -102,7 +102,8 @@ export default function PersonalInformationForm({
               name="age"
               type="number"
               min="10"
-              max="110"
+              max="120"
+              step="1"
               value={data.age}
               onChange={(e) => onChange('age', e.target.value)}
               placeholder="e.g. 22"
@@ -188,6 +189,7 @@ export default function PersonalInformationForm({
                 id="setup-height"
                 name="height"
                 type="number"
+                min="1"
                 step="any"
                 value={data.height}
                 onChange={(e) => onChange('height', e.target.value)}
@@ -254,6 +256,7 @@ export default function PersonalInformationForm({
                 id="setup-weight"
                 name="weight"
                 type="number"
+                min="1"
                 step="any"
                 value={data.weight}
                 onChange={(e) => onChange('weight', e.target.value)}

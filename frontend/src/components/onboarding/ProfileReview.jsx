@@ -37,6 +37,24 @@ export default function ProfileReview({
     restrictionTags.push(data.otherRestriction.trim());
   }
 
+  const medicalTags = (data.medicalConditions || []).filter((item) => item !== 'Other');
+  if ((data.medicalConditions || []).includes('Other')) {
+    medicalTags.push(
+      data.otherMedicalCondition?.trim()
+        ? `Other: ${data.otherMedicalCondition.trim()}`
+        : 'Other'
+    );
+  }
+
+  const concernTags = (data.healthConcerns || []).filter((item) => item !== 'Other');
+  if ((data.healthConcerns || []).includes('Other')) {
+    concernTags.push(
+      data.otherHealthConcern?.trim()
+        ? `Other: ${data.otherHealthConcern.trim()}`
+        : 'Other'
+    );
+  }
+
   return (
     <div className="space-y-6">
       <div>
@@ -144,6 +162,42 @@ export default function ProfileReview({
               </div>
 
               <div className="pt-1">
+                <dt className="text-xs font-medium text-[#64748B] mb-1.5">Medical Conditions</dt>
+                <dd className="flex flex-wrap gap-1.5">
+                  {medicalTags.length > 0 ? (
+                    medicalTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center rounded-lg bg-white border border-slate-200 px-2.5 py-0.5 text-xs font-medium text-[#1E293B]"
+                      >
+                        {tag}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-xs text-[#64748B]">None specified</span>
+                  )}
+                </dd>
+              </div>
+
+              <div>
+                <dt className="text-xs font-medium text-[#64748B] mb-1.5">Existing Health Concerns</dt>
+                <dd className="flex flex-wrap gap-1.5">
+                  {concernTags.length > 0 ? (
+                    concernTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="inline-flex items-center rounded-lg bg-white border border-slate-200 px-2.5 py-0.5 text-xs font-medium text-[#1E293B]"
+                      >
+                        {tag}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="text-xs text-[#64748B]">None specified</span>
+                  )}
+                </dd>
+              </div>
+
+              <div>
                 <dt className="text-xs font-medium text-[#64748B] mb-1.5">Food Allergies</dt>
                 <dd className="flex flex-wrap gap-1.5">
                   {allergyTags.length > 0 ? (
@@ -162,7 +216,7 @@ export default function ProfileReview({
               </div>
 
               <div>
-                <dt className="text-xs font-medium text-[#64748B] mb-1.5">Food Restrictions</dt>
+                <dt className="text-xs font-medium text-[#64748B] mb-1.5">Dietary Restrictions</dt>
                 <dd className="flex flex-wrap gap-1.5">
                   {restrictionTags.length > 0 ? (
                     restrictionTags.map((tag) => (

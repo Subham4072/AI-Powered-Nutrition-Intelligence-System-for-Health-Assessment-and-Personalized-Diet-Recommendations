@@ -16,6 +16,8 @@ import {
   Flame,
   ShieldAlert,
   Ban,
+  Stethoscope,
+  HeartPulse,
   Check,
   AlertCircle,
 } from 'lucide-react';
@@ -70,7 +72,7 @@ const HEALTH_GOALS = [
     icon: TrendingUp,
   },
   {
-    value: 'Maintain Overall Health',
+    value: 'Overall Health Improvement',
     description: 'Everyday energy, gut harmony & micronutrient balance',
     icon: HeartHandshake,
   },
@@ -123,6 +125,31 @@ const RESTRICTION_OPTIONS = [
   'None',
 ];
 
+const MEDICAL_CONDITION_OPTIONS = [
+  'None',
+  'Diabetes',
+  'Hypertension',
+  'Thyroid Disorder',
+  'PCOS / PCOD',
+  'Anemia',
+  'High Cholesterol',
+  'Asthma',
+  'Heart Condition',
+  'Other',
+];
+
+const HEALTH_CONCERN_OPTIONS = [
+  'None',
+  'Low Energy / Fatigue',
+  'Digestive Issues',
+  'Poor Sleep',
+  'Hair Fall / Skin Issues',
+  'Joint Pain',
+  'Weight Fluctuations',
+  'Immunity Support',
+  'Other',
+];
+
 /**
  * Step 2: Health & Lifestyle Information Form
  */
@@ -132,8 +159,12 @@ export default function HealthLifestyleForm({
   onChange,
   onToggleAllergy,
   onToggleRestriction,
+  onToggleMedicalCondition,
+  onToggleHealthConcern,
 }) {
   const hasOtherAllergy = data.foodAllergies.includes('Other');
+  const hasOtherMedical = (data.medicalConditions || []).includes('Other');
+  const hasOtherConcern = (data.healthConcerns || []).includes('Other');
 
   return (
     <div className="space-y-8">
@@ -304,14 +335,116 @@ export default function HealthLifestyleForm({
         )}
       </div>
 
-      {/* D. Food Allergies */}
+      {/* D. Medical Conditions (Optional) */}
+      <div className="rounded-2xl bg-[#F8FAF7] border border-[#166534]/10 p-5">
+        <div className="flex items-center gap-2 mb-3">
+          <Stethoscope className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+          <span className="text-xs font-bold uppercase tracking-wider text-[#166534]">
+            D. Medical Conditions
+          </span>
+          <span className="text-[11px] text-[#64748B] font-normal">(Optional)</span>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5">
+          {MEDICAL_CONDITION_OPTIONS.map((condition) => {
+            const isSelected = (data.medicalConditions || []).includes(condition);
+            return (
+              <button
+                key={condition}
+                type="button"
+                onClick={() => onToggleMedicalCondition?.(condition)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all duration-200 cursor-pointer ${
+                  isSelected
+                    ? 'border-[#166534] bg-[#166534] text-white shadow-xs'
+                    : 'border-slate-200 bg-white text-[#1E293B] hover:border-[#10B981]/60 hover:bg-[#DCFCE7]/30'
+                }`}
+              >
+                {isSelected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span>{condition}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {hasOtherMedical && (
+          <div className="mt-3.5">
+            <label
+              htmlFor="setup-other-medical"
+              className="block text-xs font-semibold text-[#1E293B] mb-1.5"
+            >
+              Specify other medical condition <span className="text-[#64748B] font-normal">(Optional)</span>
+            </label>
+            <input
+              id="setup-other-medical"
+              type="text"
+              value={data.otherMedicalCondition || ''}
+              onChange={(e) => onChange('otherMedicalCondition', e.target.value)}
+              placeholder="e.g., Fatty liver, Hypoglycemia, GERD"
+              className="w-full rounded-xl bg-white px-4 py-2.5 text-sm text-[#1E293B] placeholder:text-slate-400 border border-slate-200 hover:border-[#10B981]/50 focus:border-[#166534] focus:ring-4 focus:ring-[#10B981]/12 outline-none transition-all"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* E. Existing Health Concerns (Optional) */}
+      <div className="rounded-2xl bg-[#F8FAF7] border border-[#166534]/10 p-5">
+        <div className="flex items-center gap-2 mb-3">
+          <HeartPulse className="h-4 w-4 text-[#166534]" aria-hidden="true" />
+          <span className="text-xs font-bold uppercase tracking-wider text-[#166534]">
+            E. Existing Health Concerns
+          </span>
+          <span className="text-[11px] text-[#64748B] font-normal">(Optional)</span>
+        </div>
+
+        <div className="flex flex-wrap gap-2.5">
+          {HEALTH_CONCERN_OPTIONS.map((concern) => {
+            const isSelected = (data.healthConcerns || []).includes(concern);
+            return (
+              <button
+                key={concern}
+                type="button"
+                onClick={() => onToggleHealthConcern?.(concern)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition-all duration-200 cursor-pointer ${
+                  isSelected
+                    ? 'border-[#166534] bg-[#DCFCE7] text-[#166534] ring-1 ring-[#166534]/30'
+                    : 'border-slate-200 bg-white text-[#1E293B] hover:border-[#10B981]/60 hover:bg-[#DCFCE7]/25'
+                }`}
+              >
+                {isSelected && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+                <span>{concern}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {hasOtherConcern && (
+          <div className="mt-3.5">
+            <label
+              htmlFor="setup-other-concern"
+              className="block text-xs font-semibold text-[#1E293B] mb-1.5"
+            >
+              Specify other health concern <span className="text-[#64748B] font-normal">(Optional)</span>
+            </label>
+            <input
+              id="setup-other-concern"
+              type="text"
+              value={data.otherHealthConcern || ''}
+              onChange={(e) => onChange('otherHealthConcern', e.target.value)}
+              placeholder="e.g., Frequent headaches, Muscle cramps"
+              className="w-full rounded-xl bg-white px-4 py-2.5 text-sm text-[#1E293B] placeholder:text-slate-400 border border-slate-200 hover:border-[#10B981]/50 focus:border-[#166534] focus:ring-4 focus:ring-[#10B981]/12 outline-none transition-all"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* F. Food Allergies */}
       <div className="rounded-2xl bg-[#F8FAF7] border border-[#166534]/10 p-5">
         <div className="flex items-center gap-2 mb-3">
           <ShieldAlert className="h-4 w-4 text-[#166534]" aria-hidden="true" />
           <span className="text-xs font-bold uppercase tracking-wider text-[#166534]">
-            D. Food Allergies
+            F. Food Allergies
           </span>
-          <span className="text-[11px] text-[#64748B] font-normal">(Select all that apply)</span>
+          <span className="text-[11px] text-[#64748B] font-normal">(Optional &middot; Select all that apply)</span>
         </div>
 
         <div className="flex flex-wrap gap-2.5">
@@ -355,14 +488,14 @@ export default function HealthLifestyleForm({
         )}
       </div>
 
-      {/* E. Food Restrictions */}
+      {/* G. Dietary Restrictions */}
       <div className="rounded-2xl bg-[#F8FAF7] border border-[#166534]/10 p-5">
         <div className="flex items-center gap-2 mb-3">
           <Ban className="h-4 w-4 text-[#166534]" aria-hidden="true" />
           <span className="text-xs font-bold uppercase tracking-wider text-[#166534]">
-            E. Food Restrictions
+            G. Dietary Restrictions
           </span>
-          <span className="text-[11px] text-[#64748B] font-normal">(Foods you avoid)</span>
+          <span className="text-[11px] text-[#64748B] font-normal">(Optional &middot; Foods you avoid)</span>
         </div>
 
         <div className="flex flex-wrap gap-2.5">

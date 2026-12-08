@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   User,
   Ruler,
@@ -8,29 +8,121 @@ import {
   Activity,
   Save,
   RotateCcw,
-  BadgeCheck,
   Sparkles,
   Heart,
   Droplets,
   Calendar,
   Info,
   CheckCircle2,
-  TrendingUp,
   Award,
+  Stethoscope,
+  HeartPulse,
+  ShieldAlert,
+  Ban,
+  FileText,
+  Check,
+  AlertCircle,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 
+const MEDICAL_CONDITION_OPTIONS = [
+  'None',
+  'Diabetes',
+  'Hypertension',
+  'Thyroid Disorder',
+  'PCOS / PCOD',
+  'Anemia',
+  'High Cholesterol',
+  'Asthma',
+  'Heart Condition',
+  'Other',
+];
+
+const HEALTH_CONCERN_OPTIONS = [
+  'None',
+  'Low Energy / Fatigue',
+  'Digestive Issues',
+  'Poor Sleep',
+  'Hair Fall / Skin Issues',
+  'Joint Pain',
+  'Weight Fluctuations',
+  'Immunity Support',
+  'Other',
+];
+
+const ALLERGY_OPTIONS = [
+  'Peanuts',
+  'Milk / Dairy',
+  'Eggs',
+  'Soy',
+  'Gluten',
+  'Tree Nuts',
+  'Seafood',
+  'Other',
+  'No known allergies',
+];
+
+const RESTRICTION_OPTIONS = [
+  'No Red Meat',
+  'No Pork',
+  'Low Sodium',
+  'Low Sugar',
+  'Lactose-Free',
+  'Halal',
+  'Jain',
+  'No Caffeine',
+  'None',
+];
+
+function splitOtherTag(list = []) {
+  const cleanList = [];
+  let otherVal = '';
+  (list || []).forEach((item) => {
+    if (typeof item === 'string' && item.startsWith('Other: ')) {
+      cleanList.push('Other');
+      otherVal = item.slice(7).trim();
+    } else {
+      cleanList.push(item);
+    }
+  });
+  return { list: cleanList, otherVal };
+}
+
+function mergeOtherTag(list = [], otherText = '') {
+  const cleanOther = (otherText || '').trim();
+  const filtered = (list || []).filter((item) => item !== 'Other');
+  if ((list || []).includes('Other')) {
+    filtered.push(cleanOther ? `Other: ${cleanOther}` : 'Other');
+  }
+  return filtered;
+}
+
 function buildFormFromUser(userProfile, authUser) {
+  const parsedMedical = splitOtherTag(userProfile?.medicalConditions || []);
+  const parsedConcerns = splitOtherTag(userProfile?.healthConcerns || []);
+  const rawGoal = userProfile?.healthGoal || 'Overall Health Improvement';
+  const normalizedGoal =
+    rawGoal === 'Maintain Overall Health' ? 'Overall Health Improvement' : rawGoal;
+
   return {
     name: userProfile?.fullName || userProfile?.name || authUser?.full_name || '',
     age: userProfile?.age ?? '',
     gender: userProfile?.gender || 'Male',
     heightCm: userProfile?.heightCm ?? '',
     weightKg: userProfile?.weightKg ?? '',
+    medicalConditions: parsedMedical.list,
+    otherMedicalCondition: parsedMedical.otherVal,
+    healthConcerns: parsedConcerns.list,
+    otherHealthConcern: parsedConcerns.otherVal,
     dietaryPreference: userProfile?.dietaryPreference || 'Vegetarian',
-    healthGoal: userProfile?.healthGoal || 'Maintain Overall Health',
+    healthGoal: normalizedGoal,
     activityLevel: userProfile?.activityLevel || 'Moderately Active',
+    foodAllergies: userProfile?.foodAllergies || [],
+    otherAllergy: userProfile?.otherAllergy || '',
+    foodRestrictions: userProfile?.foodRestrictions || userProfile?.dietaryRestrictions || [],
+    otherRestriction: userProfile?.otherRestriction || '',
+    additionalNotes: userProfile?.additionalNotes || '',
   };
 }
 
@@ -311,6 +403,9 @@ export default function HealthProfile() {
   const { user, profile: userProfile, updateProfile, refreshProfile } = useAuth();
   const [profile, setProfile] = useState(() => buildFormFromUser(userProfile, user));
   const [isSaving, setIsSaving] = useState(false);
+  const [formErrors, setFormErrors] = useState({});
+  const [saveError, setSaveError] = useState('');
+  const saveLockRef = useRef(false);
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -320,27 +415,108 @@ export default function HealthProfile() {
   const bmiData = getBmiData(profile.heightCm || 170, profile.weightKg || 65);
   const hasMeasurements = Boolean(profile.heightCm && profile.weightKg);
 
+  const displayMedical = mergeOtherTag(profile.medicalConditions, profile.otherMedicalCondition);
+  const displayConcerns = mergeOtherTag(profile.healthConcerns, profile.otherHealthConcern);
+
   const handleChange = (e) => {
     const { name, value } = e.target;
     setProfile((prev) => ({ ...prev, [name]: value }));
+    if (formErrors[name]) {
+      setFormErrors((prev) => ({ ...prev, [name]: '' }));
+    }
+    if (saveError) setSaveError('');
+  };
+
+  const toggleMultiChoice = (field, otherField, noneValue, value) => {
+    setProfile((prev) => {
+      const current = prev[field] || [];
+      if (noneValue && value === noneValue) {
+        const already = current.includes(noneValue);
+        return {
+          ...prev,
+          [field]: already ? [] : [noneValue],
+          ...(otherField ? { [otherField]: '' } : {}),
+        };
+      }
+      const withoutNone = noneValue ? current.filter((item) => item !== noneValue) : current;
+      const exists = withoutNone.includes(value);
+      const next = exists
+        ? withoutNone.filter((item) => item !== value)
+        : [...withoutNone, value];
+      return {
+        ...prev,
+        [field]: next,
+        ...(otherField && !next.includes('Other') ? { [otherField]: '' } : {}),
+      };
+    });
+    if (saveError) setSaveError('');
+  };
+
+  const validateEditForm = () => {
+    const nextErrors = {};
+    if (!profile.name.trim() || profile.name.trim().length < 2) {
+      nextErrors.name = 'Full name is required (at least 2 characters).';
+    }
+    const ageNum = Number(profile.age);
+    if (!profile.age || Number.isNaN(ageNum) || !Number.isInteger(ageNum) || ageNum < 10 || ageNum > 120) {
+      nextErrors.age = 'Age must be a whole number between 10 and 120.';
+    }
+    const heightNum = Number(profile.heightCm);
+    if (!profile.heightCm || Number.isNaN(heightNum) || heightNum < 90 || heightNum > 250) {
+      nextErrors.heightCm = 'Height must be between 90 and 250 cm.';
+    }
+    const weightNum = Number(profile.weightKg);
+    if (!profile.weightKg || Number.isNaN(weightNum) || weightNum < 25 || weightNum > 300) {
+      nextErrors.weightKg = 'Weight must be between 25 and 300 kg.';
+    }
+    setFormErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) {
+      const firstMsg = Object.values(nextErrors)[0];
+      setSaveError(firstMsg);
+      showToast({
+        title: 'Invalid Profile Details',
+        message: firstMsg,
+        type: 'error',
+      });
+      return false;
+    }
+    return true;
   };
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (saveLockRef.current || isSaving) return;
+    if (!validateEditForm()) return;
+
+    saveLockRef.current = true;
+    setSaveError('');
     setIsSaving(true);
 
     try {
       await updateProfile({
         name: profile.name.trim(),
-        age: Number(profile.age) || null,
+        full_name: profile.name.trim(),
+        age: Number(profile.age),
         gender: profile.gender,
-        height: Number(profile.heightCm) || null,
+        height: Number(profile.heightCm),
         height_unit: 'cm',
-        weight: Number(profile.weightKg) || null,
+        weight: Number(profile.weightKg),
         weight_unit: 'kg',
+        medical_conditions: mergeOtherTag(
+          profile.medicalConditions,
+          profile.otherMedicalCondition
+        ),
+        health_concerns: mergeOtherTag(profile.healthConcerns, profile.otherHealthConcern),
         dietary_preference: profile.dietaryPreference,
         health_goal: profile.healthGoal,
         activity_level: profile.activityLevel,
+        food_allergies: profile.foodAllergies,
+        other_allergy: profile.otherAllergy?.trim() || null,
+        food_restrictions: profile.foodRestrictions,
+        dietary_restrictions: profile.foodRestrictions,
+        other_restriction: profile.otherRestriction?.trim() || null,
+        additional_notes: profile.additionalNotes?.trim() || null,
+        profile_completed: true,
       });
       showToast({
         title: 'Profile Updated',
@@ -348,17 +524,22 @@ export default function HealthProfile() {
         type: 'success',
       });
     } catch (err) {
+      const errText = err.message || 'Could not update your health profile.';
+      setSaveError(errText);
       showToast({
         title: 'Save Failed',
-        message: err.message || 'Could not update your health profile.',
+        message: errText,
         type: 'error',
       });
     } finally {
+      saveLockRef.current = false;
       setIsSaving(false);
     }
   };
 
   const handleReset = async () => {
+    setFormErrors({});
+    setSaveError('');
     try {
       const reloaded = await refreshProfile();
       setProfile(buildFormFromUser(reloaded, user));
@@ -616,12 +797,16 @@ export default function HealthProfile() {
                 </span>
               </div>
 
-              {(userProfile.foodAllergies?.length > 0 || userProfile.foodRestrictions?.length > 0) && (
-                <div className="rounded-2xl bg-[#FAF8F0]/90 p-3.5 border border-[#176B38]/10 shadow-2xs space-y-2">
-                  {userProfile.foodAllergies?.length > 0 && (
+              {(displayMedical.length > 0 ||
+                displayConcerns.length > 0 ||
+                profile.foodAllergies?.length > 0 ||
+                profile.foodRestrictions?.length > 0 ||
+                profile.additionalNotes?.trim()) && (
+                <div className="rounded-2xl bg-[#FAF8F0]/90 p-3.5 border border-[#176B38]/10 shadow-2xs space-y-2.5">
+                  {displayMedical.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-bold text-[#617268] mr-1">Allergies:</span>
-                      {userProfile.foodAllergies.map((item) => (
+                      <span className="text-[11px] font-bold text-[#617268] mr-1">Medical Conditions:</span>
+                      {displayMedical.map((item) => (
                         <span
                           key={item}
                           className="rounded-full bg-white border border-[#176B38]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#176B38]"
@@ -629,17 +814,43 @@ export default function HealthProfile() {
                           {item}
                         </span>
                       ))}
-                      {userProfile.otherAllergy && (
+                    </div>
+                  )}
+                  {displayConcerns.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#617268] mr-1">Health Concerns:</span>
+                      {displayConcerns.map((item) => (
+                        <span
+                          key={item}
+                          className="rounded-full bg-white border border-[#0D9488]/20 px-2.5 py-0.5 text-[11px] font-semibold text-[#0D9488]"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {profile.foodAllergies?.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold text-[#617268] mr-1">Allergies:</span>
+                      {profile.foodAllergies.map((item) => (
+                        <span
+                          key={item}
+                          className="rounded-full bg-white border border-[#176B38]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#176B38]"
+                        >
+                          {item}
+                        </span>
+                      ))}
+                      {profile.otherAllergy && (
                         <span className="rounded-full bg-white border border-[#176B38]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#176B38]">
-                          {userProfile.otherAllergy}
+                          {profile.otherAllergy}
                         </span>
                       )}
                     </div>
                   )}
-                  {userProfile.foodRestrictions?.length > 0 && (
+                  {profile.foodRestrictions?.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[11px] font-bold text-[#617268] mr-1">Avoids:</span>
-                      {userProfile.foodRestrictions.map((item) => (
+                      <span className="text-[11px] font-bold text-[#617268] mr-1">Restrictions:</span>
+                      {profile.foodRestrictions.map((item) => (
                         <span
                           key={item}
                           className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#202B25]"
@@ -647,11 +858,17 @@ export default function HealthProfile() {
                           {item}
                         </span>
                       ))}
-                      {userProfile.otherRestriction && (
+                      {profile.otherRestriction && (
                         <span className="rounded-full bg-white border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#202B25]">
-                          {userProfile.otherRestriction}
+                          {profile.otherRestriction}
                         </span>
                       )}
+                    </div>
+                  )}
+                  {profile.additionalNotes?.trim() && (
+                    <div className="pt-1 border-t border-[#176B38]/10">
+                      <span className="text-[11px] font-bold text-[#617268] block mb-0.5">Additional Notes:</span>
+                      <p className="text-xs text-[#202B25] leading-relaxed">{profile.additionalNotes}</p>
                     </div>
                   )}
                 </div>
@@ -773,13 +990,13 @@ export default function HealthProfile() {
           </span>
         </div>
 
-        <form onSubmit={handleSave} className="mt-6 space-y-5">
+        <form onSubmit={handleSave} noValidate className="mt-6 space-y-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {/* Full Name */}
             <div>
               <label htmlFor="name" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <User className="h-3.5 w-3.5 text-[#176B38]" />
-                Full Name
+                <span>Full Name <span className="text-[#10B981]">*</span></span>
               </label>
               <input
                 id="name"
@@ -790,32 +1007,35 @@ export default function HealthProfile() {
                 onChange={handleChange}
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               />
+              {formErrors.name && <p className="mt-1 text-xs font-medium text-rose-600">{formErrors.name}</p>}
             </div>
 
             {/* Age */}
             <div>
               <label htmlFor="age" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <Calendar className="h-3.5 w-3.5 text-[#176B38]" />
-                Age (years)
+                <span>Age (years) <span className="text-[#10B981]">*</span></span>
               </label>
               <input
                 id="age"
                 name="age"
                 type="number"
                 min="10"
-                max="100"
+                max="120"
+                step="1"
                 required
                 value={profile.age}
                 onChange={handleChange}
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               />
+              {formErrors.age && <p className="mt-1 text-xs font-medium text-rose-600">{formErrors.age}</p>}
             </div>
 
             {/* Gender */}
             <div>
               <label htmlFor="gender" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <User className="h-3.5 w-3.5 text-[#176B38]" />
-                Biological Gender
+                <span>Biological Gender <span className="text-[#10B981]">*</span></span>
               </label>
               <select
                 id="gender"
@@ -835,45 +1055,49 @@ export default function HealthProfile() {
             <div>
               <label htmlFor="heightCm" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <Ruler className="h-3.5 w-3.5 text-[#176B38]" />
-                Height (cm)
+                <span>Height (cm) <span className="text-[#10B981]">*</span></span>
               </label>
               <input
                 id="heightCm"
                 name="heightCm"
                 type="number"
-                min="100"
-                max="240"
+                min="90"
+                max="250"
+                step="any"
                 required
                 value={profile.heightCm}
                 onChange={handleChange}
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               />
+              {formErrors.heightCm && <p className="mt-1 text-xs font-medium text-rose-600">{formErrors.heightCm}</p>}
             </div>
 
             {/* Weight */}
             <div>
               <label htmlFor="weightKg" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <Weight className="h-3.5 w-3.5 text-[#176B38]" />
-                Weight (kg)
+                <span>Weight (kg) <span className="text-[#10B981]">*</span></span>
               </label>
               <input
                 id="weightKg"
                 name="weightKg"
                 type="number"
-                min="30"
-                max="220"
+                min="25"
+                max="300"
+                step="any"
                 required
                 value={profile.weightKg}
                 onChange={handleChange}
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               />
+              {formErrors.weightKg && <p className="mt-1 text-xs font-medium text-rose-600">{formErrors.weightKg}</p>}
             </div>
 
             {/* Dietary Preference */}
             <div>
               <label htmlFor="dietaryPreference" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <Utensils className="h-3.5 w-3.5 text-[#176B38]" />
-                Dietary Preference
+                <span>Dietary Preference <span className="text-[#10B981]">*</span></span>
               </label>
               <select
                 id="dietaryPreference"
@@ -894,7 +1118,7 @@ export default function HealthProfile() {
             <div>
               <label htmlFor="healthGoal" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <Target className="h-3.5 w-3.5 text-[#176B38]" />
-                Primary Health Goal
+                <span>Primary Health Goal <span className="text-[#10B981]">*</span></span>
               </label>
               <select
                 id="healthGoal"
@@ -903,12 +1127,12 @@ export default function HealthProfile() {
                 onChange={handleChange}
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               >
-                <option value="Maintain Muscle">Maintain Muscle</option>
-                <option value="Muscle Gain">Muscle Gain</option>
-                <option value="Lean Muscle Gain">Lean Muscle Gain</option>
                 <option value="Weight Loss">Weight Loss</option>
                 <option value="Weight Gain">Weight Gain</option>
-                <option value="Maintain Overall Health">Maintain Overall Health</option>
+                <option value="Muscle Gain">Muscle Gain</option>
+                <option value="Maintain Muscle">Maintain Muscle</option>
+                <option value="Overall Health Improvement">Overall Health Improvement</option>
+                <option value="Lean Muscle Gain">Lean Muscle Gain</option>
                 <option value="Improve Nutritional Balance">Improve Nutritional Balance</option>
                 <option value="Weight Management">Weight Management</option>
               </select>
@@ -918,7 +1142,7 @@ export default function HealthProfile() {
             <div className="sm:col-span-2 lg:col-span-2">
               <label htmlFor="activityLevel" className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5">
                 <Activity className="h-3.5 w-3.5 text-[#176B38]" />
-                Activity Level
+                <span>Activity Level <span className="text-[#10B981]">*</span></span>
               </label>
               <select
                 id="activityLevel"
@@ -935,15 +1159,205 @@ export default function HealthProfile() {
             </div>
           </div>
 
+          {/* Medical Conditions & Existing Health Concerns */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl bg-[#FAF8F0]/90 border border-[#176B38]/12 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#202B25]">
+                <Stethoscope className="h-3.5 w-3.5 text-[#176B38]" />
+                <span>Medical Conditions</span>
+                <span className="text-[11px] font-normal text-[#617268]">(Optional)</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {MEDICAL_CONDITION_OPTIONS.map((item) => {
+                  const selected = (profile.medicalConditions || []).includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => toggleMultiChoice('medicalConditions', 'otherMedicalCondition', 'None', item)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        selected
+                          ? 'border-[#176B38] bg-[#176B38] text-white'
+                          : 'border-[#176B38]/15 bg-white text-[#202B25] hover:bg-[#DDF5D9]/40'
+                      }`}
+                    >
+                      {selected && <Check className="h-3 w-3" />}
+                      <span>{item}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(profile.medicalConditions || []).includes('Other') && (
+                <input
+                  type="text"
+                  name="otherMedicalCondition"
+                  value={profile.otherMedicalCondition}
+                  onChange={handleChange}
+                  placeholder="Specify other medical condition (optional)"
+                  className="w-full rounded-xl border border-[#176B38]/20 bg-white px-3.5 py-2 text-xs text-[#202B25] focus:border-[#176B38] focus:outline-none"
+                />
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-[#FAF8F0]/90 border border-[#176B38]/12 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#202B25]">
+                <HeartPulse className="h-3.5 w-3.5 text-[#176B38]" />
+                <span>Existing Health Concerns</span>
+                <span className="text-[11px] font-normal text-[#617268]">(Optional)</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {HEALTH_CONCERN_OPTIONS.map((item) => {
+                  const selected = (profile.healthConcerns || []).includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => toggleMultiChoice('healthConcerns', 'otherHealthConcern', 'None', item)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        selected
+                          ? 'border-[#176B38] bg-[#DDF5D9] text-[#176B38]'
+                          : 'border-[#176B38]/15 bg-white text-[#202B25] hover:bg-[#DDF5D9]/40'
+                      }`}
+                    >
+                      {selected && <Check className="h-3 w-3" />}
+                      <span>{item}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(profile.healthConcerns || []).includes('Other') && (
+                <input
+                  type="text"
+                  name="otherHealthConcern"
+                  value={profile.otherHealthConcern}
+                  onChange={handleChange}
+                  placeholder="Specify other health concern (optional)"
+                  className="w-full rounded-xl border border-[#176B38]/20 bg-white px-3.5 py-2 text-xs text-[#202B25] focus:border-[#176B38] focus:outline-none"
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Food Allergies & Dietary Restrictions */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl bg-[#FAF8F0]/90 border border-[#176B38]/12 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#202B25]">
+                <ShieldAlert className="h-3.5 w-3.5 text-[#176B38]" />
+                <span>Food Allergies</span>
+                <span className="text-[11px] font-normal text-[#617268]">(Optional)</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {ALLERGY_OPTIONS.map((item) => {
+                  const selected = (profile.foodAllergies || []).includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() =>
+                        toggleMultiChoice('foodAllergies', 'otherAllergy', 'No known allergies', item)
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        selected
+                          ? 'border-[#176B38] bg-[#176B38] text-white'
+                          : 'border-[#176B38]/15 bg-white text-[#202B25] hover:bg-[#DDF5D9]/40'
+                      }`}
+                    >
+                      {selected && <Check className="h-3 w-3" />}
+                      <span>{item}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {(profile.foodAllergies || []).includes('Other') && (
+                <input
+                  type="text"
+                  name="otherAllergy"
+                  value={profile.otherAllergy}
+                  onChange={handleChange}
+                  placeholder="Specify other allergies (optional)"
+                  className="w-full rounded-xl border border-[#176B38]/20 bg-white px-3.5 py-2 text-xs text-[#202B25] focus:border-[#176B38] focus:outline-none"
+                />
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-[#FAF8F0]/90 border border-[#176B38]/12 p-4 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#202B25]">
+                <Ban className="h-3.5 w-3.5 text-[#176B38]" />
+                <span>Dietary Restrictions</span>
+                <span className="text-[11px] font-normal text-[#617268]">(Optional)</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {RESTRICTION_OPTIONS.map((item) => {
+                  const selected = (profile.foodRestrictions || []).includes(item);
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => toggleMultiChoice('foodRestrictions', null, 'None', item)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        selected
+                          ? 'border-[#176B38] bg-[#DDF5D9] text-[#176B38]'
+                          : 'border-[#176B38]/15 bg-white text-[#202B25] hover:bg-[#DDF5D9]/40'
+                      }`}
+                    >
+                      {selected && <Check className="h-3 w-3" />}
+                      <span>{item}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <input
+                type="text"
+                name="otherRestriction"
+                value={profile.otherRestriction}
+                onChange={handleChange}
+                placeholder="Other foods you avoid (optional)"
+                className="w-full rounded-xl border border-[#176B38]/20 bg-white px-3.5 py-2 text-xs text-[#202B25] focus:border-[#176B38] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Additional Health & Dietary Notes */}
+          <div>
+            <label
+              htmlFor="additionalNotes"
+              className="block text-xs font-bold text-[#202B25] mb-1.5 flex items-center gap-1.5"
+            >
+              <FileText className="h-3.5 w-3.5 text-[#176B38]" />
+              <span>Additional Information</span>
+              <span className="text-[11px] font-normal text-[#617268]">(Optional notes)</span>
+            </label>
+            <textarea
+              id="additionalNotes"
+              name="additionalNotes"
+              rows={3}
+              value={profile.additionalNotes}
+              onChange={handleChange}
+              placeholder="Optional notes about your health, meal timing, or dietary requirements..."
+              className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs resize-none"
+            />
+          </div>
+
+          {saveError && (
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{saveError}</span>
+            </div>
+          )}
+
           {/* Form Actions Footer */}
           <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-[#176B38]/10">
             <button
               type="button"
               onClick={handleReset}
-              className="inline-flex items-center gap-2 rounded-2xl border border-[#176B38]/20 bg-white px-4 py-2.5 text-xs font-bold text-[#617268] hover:bg-[#FAF8F0] transition-colors"
+              disabled={isSaving}
+              className="inline-flex items-center gap-2 rounded-2xl border border-[#176B38]/20 bg-white px-4 py-2.5 text-xs font-bold text-[#617268] hover:bg-[#FAF8F0] transition-colors disabled:opacity-60 cursor-pointer"
             >
               <RotateCcw className="h-4 w-4" />
-              Reset Defaults
+              Reload Saved
             </button>
             <button
               type="submit"

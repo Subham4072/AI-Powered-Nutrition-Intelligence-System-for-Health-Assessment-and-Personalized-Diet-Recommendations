@@ -36,9 +36,12 @@ export function normalizeProfileForUI(backendData, user) {
       healthGoal: '',
       shortGoal: '',
       activityLevel: '',
+      medicalConditions: [],
+      healthConcerns: [],
       foodAllergies: [],
       otherAllergy: '',
       foodRestrictions: [],
+      dietaryRestrictions: [],
       otherRestriction: '',
       additionalNotes: '',
       onboardingCompleted: false,
@@ -72,9 +75,20 @@ export function normalizeProfileForUI(backendData, user) {
     healthGoal,
     shortGoal: healthGoal,
     activityLevel: backendData.activity_level || '',
+    medicalConditions: backendData.medical_conditions || [],
+    healthConcerns: backendData.health_concerns || [],
     foodAllergies: backendData.food_allergies || backendData.allergies || [],
     otherAllergy: backendData.other_allergy || '',
-    foodRestrictions: backendData.food_restrictions || [],
+    foodRestrictions:
+      backendData.food_restrictions ||
+      backendData.dietary_restrictions ||
+      backendData.restrictions ||
+      [],
+    dietaryRestrictions:
+      backendData.dietary_restrictions ||
+      backendData.food_restrictions ||
+      backendData.restrictions ||
+      [],
     otherRestriction: backendData.other_restriction || '',
     additionalNotes: backendData.additional_notes || backendData.additional_information || '',
     onboardingCompleted: Boolean(
@@ -197,10 +211,10 @@ export function AuthProvider({ children }) {
 
   const saveOnboardingProfile = useCallback(
     async (profilePayload) => {
-      const res = await profileAPI.setup(profilePayload);
+      const res = await profileAPI.create(profilePayload);
       const normalized = normalizeProfileForUI(res?.data, user);
       setProfile(normalized);
-      setOnboardingCompleted(true);
+      setOnboardingCompleted(Boolean(normalized.onboardingCompleted ?? true));
       if (normalized.fullName) {
         setUser((prev) => (prev ? { ...prev, full_name: normalized.fullName } : prev));
       }
