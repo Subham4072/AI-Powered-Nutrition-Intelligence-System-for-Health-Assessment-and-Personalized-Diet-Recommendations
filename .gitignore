@@ -1,28 +1,50 @@
 # Dependencies
 node_modules/
 */node_modules/
+**/node_modules/
 
 # Python Virtual Environments & Cache
 .venv/
 */.venv/
+**/.venv/
 venv/
 */venv/
+**/venv/
 __pycache__/
-*/__pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+**/.pytest_cache/
+.coverage
+htmlcov/
 
 # Environment Variables & Secrets (CRITICAL: Never commit to Git)
 .env
-.env*.local
-*/.env
-*/.env*.local
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Local SQLite / Uploads / Temporary Artifacts (CRITICAL: Keep user data off Git)
+*.db
+*.sqlite
+*.sqlite3
+uploads/
+**/uploads/
+tmp/
+**/tmp/
+*.tmp
 
 # Production & Build Outputs
 dist/
 */dist/
+dist-ssr/
+*/dist-ssr/
 build/
 */build/
+*.local
 
 # Logs
 npm-debug.log*

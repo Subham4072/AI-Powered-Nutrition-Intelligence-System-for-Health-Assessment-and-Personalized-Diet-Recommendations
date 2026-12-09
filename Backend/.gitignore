@@ -18,3 +18,11 @@ __pycache__/
 !.env.example
 *.log
 
+# Testing, Cache & Temp Uploads
+.pytest_cache/
+.coverage
+uploads/
+*.db
+*.sqlite
+*.sqlite3
+
