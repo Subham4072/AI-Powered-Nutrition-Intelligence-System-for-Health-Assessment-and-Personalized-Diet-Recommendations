@@ -155,11 +155,96 @@ export const api = {
     return request(endpoint, { method: 'DELETE' });
   },
 
-  upload: (endpoint, formData) => {
-    return request(endpoint, {
-      method: 'POST',
-      body: formData,
-    });
+  upload: (endpoint, formData, { signal, onProgress } = {}) => {
+    if (!onProgress) {
+      return request(endpoint, {
+        method: 'POST',
+        body: formData,
+        ...(signal ? { signal } : {}),
+      });
+    }
+
+    const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
+    const sendXhr = (allowRetry) =>
+      new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', url, true);
+        xhr.withCredentials = true;
+
+        const onAbortSignal = () => xhr.abort();
+        if (signal) {
+          if (signal.aborted) {
+            const abortErr = new DOMException('Upload cancelled', 'AbortError');
+            reject(abortErr);
+            return;
+          }
+          signal.addEventListener('abort', onAbortSignal, { once: true });
+        }
+
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            onProgress(Math.round((ev.loaded / ev.total) * 100));
+          }
+        };
+
+        xhr.onabort = () => {
+          if (signal) signal.removeEventListener('abort', onAbortSignal);
+          reject(new DOMException('Upload cancelled', 'AbortError'));
+        };
+
+        xhr.onerror = () => {
+          if (signal) signal.removeEventListener('abort', onAbortSignal);
+          reject(
+            new ApiError(
+              'Cannot connect to Vitanex AI Backend. Please verify the FastAPI server is running.',
+              0
+            )
+          );
+        };
+
+        xhr.onload = async () => {
+          if (signal) signal.removeEventListener('abort', onAbortSignal);
+
+          if (xhr.status === 401 && allowRetry) {
+            const refreshStatus = await attemptSessionRefresh();
+            if (refreshStatus === 'ok') {
+              sendXhr(false).then(resolve, reject);
+              return;
+            }
+            if (refreshStatus === 'unauthenticated') {
+              window.dispatchEvent(new CustomEvent('vitanex:unauthorized'));
+            }
+          }
+
+          let parsed = null;
+          try {
+            parsed = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+          } catch {
+            parsed = xhr.responseText ? { raw: xhr.responseText } : null;
+          }
+
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve(parsed);
+            return;
+          }
+
+          let msg = `HTTP ${xhr.status}: Upload failed`;
+          if (Array.isArray(parsed?.detail) && parsed.detail.length > 0) {
+            msg = parsed.detail
+              .map((i) => (i?.msg || 'Invalid input').replace(/^Value error,\s*/i, ''))
+              .join('; ');
+          } else if (typeof parsed?.detail === 'string' && parsed.detail.trim()) {
+            msg = parsed.detail;
+          } else if (typeof parsed?.message === 'string' && parsed.message.trim()) {
+            msg = parsed.message;
+          }
+          reject(new ApiError(msg, xhr.status, parsed));
+        };
+
+        xhr.send(formData);
+      });
+
+    return sendXhr(true);
   },
 };
 
@@ -221,12 +306,13 @@ export const foodDiaryAPI = {
 
 export const bloodReportsAPI = {
   list: () => api.get('/api/blood-reports'),
-  uploadFile: (file) => {
+  uploadFile: (file, options = {}) => {
     const formData = new FormData();
     formData.append('file', file);
-    return api.upload('/api/blood-reports/upload', formData);
+    return api.upload('/api/blood-reports/upload', formData, options);
   },
   create: (reportData) => api.post('/api/blood-reports', reportData),
+  update: (id, reportData) => api.put(`/api/blood-reports/${id}`, reportData),
   getById: (id) => api.get(`/api/blood-reports/${id}`),
   delete: (id) => api.delete(`/api/blood-reports/${id}`),
   getFileUrl: (path) => api.get('/api/blood-reports/file-url', { path }),

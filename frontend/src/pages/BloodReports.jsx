@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   FileUp,
   AlertCircle,
@@ -15,37 +15,116 @@ import {
   FileCheck,
   Sparkles,
   Calendar,
-  Building2,
-  User,
-  Activity,
+  Pencil,
+  Info,
+  ClipboardEdit,
+  RotateCcw,
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
 import { bloodReportsAPI } from '../services/api';
+import { getLocalDateIso } from '../utils/dateUtils';
 import {
-  extractTextFromPdf,
-  extractTextFromImage,
-  parseBiomarkers,
+  BIOMARKER_CONFIG,
+  evaluateAgainstLabRange,
 } from '../utils/reportExtractor';
 
 const MAX_FILE_SIZE_MB = 10;
-const ALLOWED_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg'];
+
+function createEmptyBiomarkersDraft() {
+  const obj = {};
+  BIOMARKER_CONFIG.forEach((cfg) => {
+    obj[cfg.key] = {
+      value: '',
+      unit: '',
+      referenceRange: '',
+      extractedValue: null,
+      extractedUnit: '',
+      status: 'unavailable',
+    };
+  });
+  return obj;
+}
+
+function buildDraftFromRecord(record, fallbackName) {
+  const rawExtracted = record?.extracted_report_data?.biomarkers || {};
+  const units = record?.units || {};
+  const ranges = record?.reference_ranges || {};
+  const isConfirmed = record?.processing_status === 'confirmed';
+
+  const draft = {};
+  BIOMARKER_CONFIG.forEach((cfg) => {
+    const extItem = rawExtracted[cfg.key] || {};
+    const displayStored = record?.display_values?.[cfg.key];
+    const existingVal = isConfirmed
+      ? displayStored || record?.[cfg.key]
+      : extItem.value !== undefined && extItem.value !== null
+      ? extItem.value
+      : displayStored || record?.[cfg.key];
+
+    const existingUnit =
+      units[cfg.key] ||
+      extItem.unit ||
+      '';
+
+    const existingRange =
+      ranges[cfg.key] ||
+      extItem.reference_range ||
+      '';
+
+    draft[cfg.key] = {
+      value:
+        existingVal !== null && existingVal !== undefined && existingVal !== ''
+          ? String(existingVal)
+          : '',
+      unit: existingUnit,
+      referenceRange: existingRange,
+      extractedValue:
+        extItem.value !== null && extItem.value !== undefined ? extItem.value : null,
+      extractedUnit: extItem.unit || '',
+      sourcePage: extItem.source_page || null,
+      status:
+        extItem.extraction_status === 'extracted'
+          ? 'extracted'
+          : existingVal !== null && existingVal !== undefined && existingVal !== ''
+          ? 'manual'
+          : 'unavailable',
+    };
+  });
+
+  return {
+    patient_name: record?.patient_name || fallbackName || '',
+    report_date: record?.report_date || getLocalDateIso(),
+    laboratory_name: record?.laboratory_name || '',
+    biomarkers: draft,
+  };
+}
 
 export default function BloodReports() {
   const { user, profile } = useAuth();
   const displayName = profile?.fullName || user?.full_name || user?.email || 'Member';
-  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const { showToast } = useToast();
+
+  // Modal & Mode state: 'upload' | 'manual' | 'edit_review'
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalMode, setModalMode] = useState('upload');
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [filePreviewUrl, setFilePreviewUrl] = useState(null);
 
-  // Processing & Extraction state
+  // Upload & Backend OCR processing state
   const [isProcessing, setIsProcessing] = useState(false);
-  const [processStage, setProcessStage] = useState('');
-  const [processProgress, setProcessProgress] = useState(0);
-  const [extractedReview, setExtractedReview] = useState(null);
-  const [showRawText, setShowRawText] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState(0);
+  const [uploadError, setUploadError] = useState('');
+  const [stagedReportId, setStagedReportId] = useState(null);
+  const [stagedStoragePath, setStagedStoragePath] = useState(null);
+  const [extractionMethod, setExtractionMethod] = useState(null);
+
+  // Review / Manual structured input form
+  const [reviewForm, setReviewForm] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [userConfirmed, setUserConfirmed] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
 
   // Supabase report history state
@@ -56,9 +135,8 @@ export default function BloodReports() {
   const [deletingReportId, setDeletingReportId] = useState(null);
 
   const fileInputRef = useRef(null);
-  const { showToast } = useToast();
+  const uploadAbortRef = useRef(null);
 
-  // Load previously saved blood reports from FastAPI Backend
   const loadReports = useCallback(async () => {
     setIsLoadingHistory(true);
     setHistoryError(null);
@@ -76,14 +154,61 @@ export default function BloodReports() {
     loadReports();
   }, [loadReports]);
 
-  // Clean up object URLs when modal closes or file changes
   useEffect(() => {
     return () => {
       if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
     };
   }, [filePreviewUrl]);
 
-  // Handle Drag & Drop
+  const resetModalState = () => {
+    if (uploadAbortRef.current) {
+      uploadAbortRef.current.abort();
+      uploadAbortRef.current = null;
+    }
+    if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
+    setSelectedFile(null);
+    setFilePreviewUrl(null);
+    setIsProcessing(false);
+    setUploadPercent(0);
+    setUploadError('');
+    setStagedReportId(null);
+    setStagedStoragePath(null);
+    setExtractionMethod(null);
+    setReviewForm(null);
+    setFieldErrors({});
+    setUserConfirmed(false);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const openUploadModal = () => {
+    resetModalState();
+    setModalMode('upload');
+    setModalOpen(true);
+  };
+
+  const openManualModal = () => {
+    resetModalState();
+    setModalMode('manual');
+    setReviewForm({
+      patient_name: displayName,
+      report_date: getLocalDateIso(),
+      laboratory_name: '',
+      biomarkers: createEmptyBiomarkersDraft(),
+    });
+    setModalOpen(true);
+  };
+
+  const openExistingReviewModal = (report) => {
+    resetModalState();
+    setModalMode('edit_review');
+    setStagedReportId(report.id);
+    setStagedStoragePath(report.storage_path || report.original_file_path || null);
+    setExtractionMethod(report.extracted_report_data?.extraction_method || null);
+    setReviewForm(buildDraftFromRecord(report, displayName));
+    setUserConfirmed(false);
+    setModalOpen(true);
+  };
+
   const handleDrag = (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -108,20 +233,29 @@ export default function BloodReports() {
   };
 
   const handleFileSelection = (file) => {
-    // Validate file type
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g)$/i.test(file.name);
+    const lowerName = (file.name || '').toLowerCase();
+    const hasAllowedExt = /\.(pdf|png|jpe?g)$/i.test(lowerName);
+    const isPdf = file.type === 'application/pdf' || lowerName.endsWith('.pdf');
+    const isImage = file.type.startsWith('image/') || /\.(png|jpe?g)$/i.test(lowerName);
 
-    if (!isPdf && !isImage) {
+    if (!hasAllowedExt || (!isPdf && !isImage)) {
       showToast({
         title: 'Unsupported File Format',
-        message: 'Please upload a PDF document or a clear JPG/PNG image.',
+        message: 'Please select a valid .pdf, .png, .jpg, or .jpeg lab report.',
         type: 'warning',
       });
       return;
     }
 
-    // Validate size (max 10MB)
+    if (file.size === 0) {
+      showToast({
+        title: 'Empty File',
+        message: 'The selected file is 0 bytes and cannot be processed.',
+        type: 'warning',
+      });
+      return;
+    }
+
     const sizeMb = file.size / (1024 * 1024);
     if (sizeMb > MAX_FILE_SIZE_MB) {
       showToast({
@@ -137,148 +271,226 @@ export default function BloodReports() {
 
     setSelectedFile(file);
     setFilePreviewUrl(previewUrl);
-    setExtractedReview(null);
+    setUploadError('');
+    setReviewForm(null);
+    setStagedReportId(null);
+    setStagedStoragePath(null);
   };
 
-  const handleRemoveFile = () => {
-    if (filePreviewUrl) URL.revokeObjectURL(filePreviewUrl);
-    setSelectedFile(null);
-    setFilePreviewUrl(null);
-    setExtractedReview(null);
+  const handleCancelUpload = () => {
+    if (uploadAbortRef.current) {
+      uploadAbortRef.current.abort();
+      uploadAbortRef.current = null;
+    }
     setIsProcessing(false);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+    setUploadPercent(0);
+    setUploadError('Upload cancelled. You can retry or select another file.');
   };
 
-  // Process Document (PDF text extraction / OCR)
-  const handleProcessDocument = async () => {
+  // Upload file to FastAPI backend -> backend validates PDF/image, runs text/OCR extraction & stages private file
+  const handleUploadAndProcess = async () => {
     if (!selectedFile) return;
 
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     setIsProcessing(true);
-    setProcessProgress(10);
-    setProcessStage('Starting extraction pipeline...');
+    setUploadPercent(5);
+    setUploadError('');
 
     try {
-      const isPdf = selectedFile.type === 'application/pdf' || selectedFile.name.toLowerCase().endsWith('.pdf');
-      let extractionResult;
+      const response = await bloodReportsAPI.uploadFile(selectedFile, {
+        signal: controller.signal,
+        onProgress: (pct) => {
+          // 5..75 for file transfer; remaining 25 waits for server PDF/OCR extraction
+          setUploadPercent(Math.min(80, Math.max(10, Math.round(pct * 0.8))));
+        },
+      });
 
-      if (isPdf) {
-        extractionResult = await extractTextFromPdf(selectedFile, ({ message, progress }) => {
-          setProcessStage(message);
-          setProcessProgress(progress);
-        });
-      } else {
-        extractionResult = await extractTextFromImage(selectedFile, ({ message, progress }) => {
-          setProcessStage(message);
-          setProcessProgress(progress);
-        });
-      }
+      setUploadPercent(100);
+      const data = response.data || {};
+      const extracted = data.extracted || {};
+      const markers = extracted.biomarkers || {};
+      const method = data.extraction_method || 'pdf_text';
 
-      setProcessStage('Identifying biomarker values and reference ranges...');
-      setProcessProgress(90);
+      const draftBiomarkers = {};
+      let foundCount = 0;
 
-      const parsed = parseBiomarkers(extractionResult.text);
+      BIOMARKER_CONFIG.forEach((cfg) => {
+        const item = markers[cfg.key] || {};
+        const hasVal = item.value !== null && item.value !== undefined && item.value !== '';
+        if (hasVal) foundCount += 1;
 
-      // Pre-populate patient name with authenticated user's name if not detected
-      if (!parsed.patient_name) {
-        parsed.patient_name = displayName;
-      }
+        draftBiomarkers[cfg.key] = {
+          value: hasVal ? String(item.value) : '',
+          unit: item.unit || '',
+          referenceRange: item.reference_range || '',
+          extractedValue: hasVal ? item.value : null,
+          extractedUnit: item.unit || '',
+          sourcePage: item.source_page || null,
+          status: item.extraction_status === 'extracted' ? 'extracted' : 'unavailable',
+        };
+      });
 
-      setExtractedReview(parsed);
-      setIsProcessing(false);
-      setProcessProgress(100);
+      setStagedReportId(data.report_id || null);
+      setStagedStoragePath(data.storage_path || data.file_path || null);
+      setExtractionMethod(method);
+      setReviewForm({
+        patient_name: extracted.patient_name || displayName,
+        report_date: extracted.report_date || getLocalDateIso(),
+        laboratory_name: extracted.laboratory_name || '',
+        biomarkers: draftBiomarkers,
+      });
+      setUserConfirmed(false);
+      setFieldErrors({});
 
-      const countFound = Object.values(parsed.biomarkers).filter((b) => b.value).length;
       showToast({
-        title: 'Extraction Completed',
-        message: `Extracted ${countFound} of 5 target biomarkers using ${
-          extractionResult.method === 'pdf_text' ? 'PDF Text' : 'Tesseract OCR'
-        }. Please review below.`,
+        title: 'Document Processed',
+        message: `Extracted ${foundCount} of 5 target biomarkers (${
+          method === 'pdf_text'
+            ? 'Direct PDF Text'
+            : method === 'pdf_ocr'
+            ? 'Scanned PDF OCR'
+            : 'Image OCR'
+        }). Please verify every value below before confirming.`,
         type: 'success',
       });
+
+      await loadReports();
     } catch (err) {
-      setIsProcessing(false);
+      if (err?.name === 'AbortError') {
+        return;
+      }
+      const msg = err.message || 'Failed to process uploaded report on backend.';
+      setUploadError(msg);
       showToast({
-        title: 'Document Processing Failed',
-        message: err.message || 'Could not extract text from document.',
+        title: 'Upload / Processing Failed',
+        message: msg,
         type: 'error',
       });
+    } finally {
+      uploadAbortRef.current = null;
+      setIsProcessing(false);
     }
   };
 
-  // Modify biomarker value or field in the review form
-  const handleBiomarkerValueChange = (key, field, newValue) => {
-    setExtractedReview((prev) => {
+  const handleBiomarkerFieldChange = (key, field, newValue) => {
+    setReviewForm((prev) => {
       if (!prev) return prev;
-      const current = prev.biomarkers[key];
-      const updatedStatus = newValue ? (current.status === 'Not found' ? 'Needs review' : current.status) : 'Not found';
-
+      const cur = prev.biomarkers[key];
+      const next = { ...cur, [field]: newValue };
+      // If user starts typing a value without a unit yet, leave unit ready or preserve chosen unit
       return {
         ...prev,
         biomarkers: {
           ...prev.biomarkers,
-          [key]: {
-            ...current,
-            [field]: newValue,
-            status: updatedStatus,
-          },
+          [key]: next,
         },
       };
     });
+    if (fieldErrors[key]) {
+      setFieldErrors((prev) => ({ ...prev, [key]: '' }));
+    }
   };
 
-  // Save reviewed report to Supabase (Storage + Database)
-  const handleSaveReport = async () => {
-    if (!selectedFile || !extractedReview) return;
+  const validateReviewForm = () => {
+    if (!reviewForm) return false;
+    const errs = {};
+    let enteredCount = 0;
+
+    BIOMARKER_CONFIG.forEach((cfg) => {
+      const entry = reviewForm.biomarkers[cfg.key];
+      const rawVal = (entry?.value || '').trim();
+      if (rawVal !== '') {
+        enteredCount += 1;
+        const match = rawVal.match(/^(?:[<>]=?\s*)?(\d+(?:\.\d+)?)$/);
+        const num = match ? parseFloat(match[1]) : NaN;
+        if (!match || Number.isNaN(num) || !Number.isFinite(num) || num <= 0) {
+          errs[cfg.key] = 'Enter a valid positive number or threshold (e.g. 14.5 or <148).';
+        } else if (!entry.unit) {
+          errs[cfg.key] = 'Select the laboratory unit for this value.';
+        }
+      }
+    });
+
+    if (enteredCount === 0 && !stagedStoragePath) {
+      errs._form = 'Please enter at least one biomarker value.';
+    }
+
+    if (!userConfirmed) {
+      errs._confirm = 'Please confirm that you have reviewed these values against your report.';
+    }
+
+    setFieldErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
+  const handleConfirmAndSave = async () => {
+    if (!validateReviewForm()) {
+      showToast({
+        title: 'Review Incomplete',
+        message: 'Fix highlighted fields and check confirmation before saving.',
+        type: 'warning',
+      });
+      return;
+    }
 
     setIsSaving(true);
-    let uploadedFilePath = null;
-
     try {
-      // 1. Upload original file via FastAPI Backend
-      const uploadRes = await bloodReportsAPI.uploadFile(selectedFile);
-      uploadedFilePath = uploadRes.data?.file_path || null;
+      const b = reviewForm.biomarkers;
+      const units = {};
+      const reference_ranges = {};
+      const display_values = {};
 
-      // 2. Prepare payload for FastAPI Backend to persist in public.blood_reports
-      const b = extractedReview.biomarkers;
-      const dbPayload = {
-        user_name: displayName,
-        patient_name: extractedReview.patient_name || displayName,
-        report_date: extractedReview.report_date || new Date().toISOString().split('T')[0],
-        laboratory_name: extractedReview.laboratory_name || 'Medical Laboratory',
-        hemoglobin: b.hemoglobin?.value ? parseFloat(b.hemoglobin.value) : null,
-        vitamin_d: b.vitamin_d?.value ? parseFloat(b.vitamin_d.value) : null,
-        vitamin_b12: b.vitamin_b12?.value ? parseFloat(b.vitamin_b12.value) : null,
-        serum_iron: b.serum_iron?.value ? parseFloat(b.serum_iron.value) : null,
-        calcium: b.calcium?.value ? parseFloat(b.calcium.value) : null,
-        reference_ranges: {
-          hemoglobin: b.hemoglobin?.referenceRange || '13.5 – 17.5 g/dL',
-          vitamin_d: b.vitamin_d?.referenceRange || '30 – 100 ng/mL',
-          vitamin_b12: b.vitamin_b12?.referenceRange || '200 – 900 pg/mL',
-          serum_iron: b.serum_iron?.referenceRange || '60 – 170 µg/dL',
-          calcium: b.calcium?.referenceRange || '8.6 – 10.2 mg/dL',
-        },
-        original_file_path: uploadedFilePath,
-        extraction_status: 'Reviewed & Saved',
+      BIOMARKER_CONFIG.forEach((cfg) => {
+        const entry = b[cfg.key];
+        const cleanVal = (entry?.value || '').trim();
+        if (cleanVal !== '') {
+          display_values[cfg.key] = cleanVal;
+          if (entry.unit) {
+            units[cfg.key] = entry.unit;
+          }
+        }
+        if (entry?.referenceRange && entry.referenceRange.trim()) {
+          reference_ranges[cfg.key] = entry.referenceRange.trim();
+        }
+      });
+
+      const payload = {
+        patient_name: (reviewForm.patient_name || displayName).trim(),
+        report_date: reviewForm.report_date || getLocalDateIso(),
+        laboratory_name: (reviewForm.laboratory_name || '').trim() || (stagedStoragePath ? 'Medical Laboratory' : 'Manual Entry'),
+        hemoglobin: b.hemoglobin?.value?.trim() || null,
+        vitamin_d: b.vitamin_d?.value?.trim() || null,
+        vitamin_b12: b.vitamin_b12?.value?.trim() || null,
+        serum_iron: b.serum_iron?.value?.trim() || null,
+        calcium: b.calcium?.value?.trim() || null,
+        display_values,
+        units,
+        reference_ranges,
+        processing_status: 'confirmed',
+        extraction_status: 'Confirmed',
+        user_confirmed: true,
       };
 
-      await bloodReportsAPI.create(dbPayload);
+      if (stagedReportId) {
+        await bloodReportsAPI.update(stagedReportId, payload);
+      } else {
+        await bloodReportsAPI.create(payload);
+      }
 
       showToast({
-        title: 'Report Saved',
-        message: 'Original document stored and biomarkers recorded via Vitanex AI Backend.',
+        title: 'Confirmed Report Saved',
+        message: 'Your verified laboratory biomarkers have been saved to Supabase.',
         type: 'success',
       });
 
-      // Reset modal state
-      handleRemoveFile();
-      setUploadModalOpen(false);
-
-      // Refresh reports list
+      resetModalState();
+      setModalOpen(false);
       await loadReports();
     } catch (err) {
       showToast({
         title: 'Save Failed',
-        message: err.message || 'Could not save report to backend.',
+        message: err.message || 'Could not save confirmed blood report.',
         type: 'error',
       });
     } finally {
@@ -286,22 +498,30 @@ export default function BloodReports() {
     }
   };
 
-  // Delete a saved report from FastAPI Backend
+  const handleDiscardDraft = async () => {
+    if (stagedReportId && modalMode === 'upload') {
+      try {
+        await bloodReportsAPI.delete(stagedReportId);
+        await loadReports();
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    resetModalState();
+    setModalOpen(false);
+  };
+
   const handleDeleteReport = async (report) => {
     setDeletingReportId(report.id);
     try {
       await bloodReportsAPI.delete(report.id);
-
-      // Remove from local state
       setSavedReports((prev) => prev.filter((r) => r.id !== report.id));
-
       if (selectedHistoryReport?.id === report.id) {
         setSelectedHistoryReport(null);
       }
-
       showToast({
         title: 'Report Deleted',
-        message: 'Blood report was removed via backend.',
+        message: 'Report and its stored PDF were removed.',
         type: 'success',
       });
     } catch (err) {
@@ -315,98 +535,73 @@ export default function BloodReports() {
     }
   };
 
-  // Get viewable public URL for uploaded original report via FastAPI Backend
   const handleViewOriginalFile = async (filePath) => {
     if (!filePath) {
       showToast({
         title: 'File Not Available',
-        message: 'No storage path associated with this report.',
+        message: 'No uploaded PDF or image is attached to this entry.',
         type: 'info',
       });
       return;
     }
     try {
       const res = await bloodReportsAPI.getFileUrl(filePath);
-      if (res.data?.public_url) {
-        window.open(res.data.public_url, '_blank', 'noopener,noreferrer');
+      const url = res.data?.signed_url || res.data?.public_url;
+      if (url) {
+        window.open(url, '_blank', 'noopener,noreferrer');
       } else {
         showToast({
-          title: 'URL Not Available',
-          message: 'Could not generate a viewable link for this file.',
+          title: 'Signed URL Unavailable',
+          message: 'Could not generate a private link for this report.',
           type: 'warning',
         });
       }
     } catch (err) {
       showToast({
         title: 'File Access Error',
-        message: err.message || 'Could not open file URL from backend.',
+        message: err.message || 'Could not access stored document.',
         type: 'error',
       });
     }
   };
 
-  // Latest report values (or fallback to static demonstration data if no reports saved)
-  const latestReport = savedReports.length > 0 ? savedReports[0] : null;
+  // Overview strictly shows the latest CONFIRMED report (never unverified OCR drafts)
+  const latestConfirmedReport = useMemo(
+    () => savedReports.find((r) => r.processing_status === 'confirmed') || null,
+    [savedReports]
+  );
 
-  // Active biomarker values for the top overview cards & table
-  const activeBiomarkers = latestReport
-    ? [
-        {
-          id: 'hemoglobin',
-          marker: 'Hemoglobin',
-          value: latestReport.hemoglobin !== null ? String(latestReport.hemoglobin) : '—',
-          unit: 'g/dL',
-          referenceRange: latestReport.reference_ranges?.hemoglobin || '13.5 – 17.5 g/dL',
-          status: getBiomarkerStatus(latestReport.hemoglobin, 13.5, 17.5),
-          category: 'Hematology',
-          note: 'Oxygen transport & stamina biomarker.',
-        },
-        {
-          id: 'vitamin-d',
-          marker: 'Vitamin D',
-          value: latestReport.vitamin_d !== null ? String(latestReport.vitamin_d) : '—',
-          unit: 'ng/mL',
-          referenceRange: latestReport.reference_ranges?.vitamin_d || '30 – 100 ng/mL',
-          status: getBiomarkerStatus(latestReport.vitamin_d, 30, 100),
-          category: 'Vitamins',
-          note: 'Bone health, immune function, and recovery.',
-        },
-        {
-          id: 'vitamin-b12',
-          marker: 'Vitamin B12',
-          value: latestReport.vitamin_b12 !== null ? String(latestReport.vitamin_b12) : '—',
-          unit: 'pg/mL',
-          referenceRange: latestReport.reference_ranges?.vitamin_b12 || '200 – 900 pg/mL',
-          status: getBiomarkerStatus(latestReport.vitamin_b12, 200, 900),
-          category: 'Vitamins',
-          note: 'Nerve function, RBC formation, and energy metabolism.',
-        },
-        {
-          id: 'iron',
-          marker: 'Serum Iron',
-          value: latestReport.serum_iron !== null ? String(latestReport.serum_iron) : '—',
-          unit: 'µg/dL',
-          referenceRange: latestReport.reference_ranges?.serum_iron || '60 – 170 µg/dL',
-          status: getBiomarkerStatus(latestReport.serum_iron, 60, 170),
-          category: 'Minerals',
-          note: 'Serum iron supporting stamina and vitality.',
-        },
-        {
-          id: 'calcium',
-          marker: 'Calcium',
-          value: latestReport.calcium !== null ? String(latestReport.calcium) : '—',
-          unit: 'mg/dL',
-          referenceRange: latestReport.reference_ranges?.calcium || '8.6 – 10.2 mg/dL',
-          status: getBiomarkerStatus(latestReport.calcium, 8.6, 10.2),
-          category: 'Minerals',
-          note: 'Bone strength and muscle contraction.',
-        },
-      ]
-    : [];
+  const pendingReviewCount = useMemo(
+    () => savedReports.filter((r) => r.processing_status === 'review_required').length,
+    [savedReports]
+  );
+
+  const activeBiomarkers = useMemo(() => {
+    if (!latestConfirmedReport) return [];
+    const units = latestConfirmedReport.units || {};
+    const ranges = latestConfirmedReport.reference_ranges || {};
+
+    return BIOMARKER_CONFIG.map((cfg) => {
+      const rawVal = latestConfirmedReport.display_values?.[cfg.key] ?? latestConfirmedReport[cfg.key];
+      const hasValue = rawVal !== null && rawVal !== undefined && rawVal !== '';
+      const unit = units[cfg.key] || (hasValue ? cfg.defaultUnit : '');
+      const refRange = ranges[cfg.key] || '';
+      return {
+        id: cfg.key,
+        marker: cfg.shortLabel,
+        value: hasValue ? String(rawVal) : '—',
+        unit,
+        referenceRange: refRange || 'Not provided on report',
+        status: hasValue ? evaluateAgainstLabRange(rawVal, refRange) : 'Unavailable',
+        category: cfg.category,
+        note: cfg.note,
+      };
+    });
+  }, [latestConfirmedReport]);
 
   return (
     <div className="space-y-6">
-      {/* Top Banner & Upload Action */}
+      {/* Top Banner & Actions */}
       <section className="rounded-2xl bg-white p-6 border border-slate-200/70 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
@@ -416,41 +611,78 @@ export default function BloodReports() {
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-lg font-bold text-[#1E293B]">Blood Report Overview</h2>
-                {latestReport ? (
+                {latestConfirmedReport ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-semibold text-[#166534]">
                     <CheckCircle2 className="h-3 w-3" />
-                    Latest Saved Report ({latestReport.report_date || 'Recent'})
+                    Latest Confirmed ({latestConfirmedReport.report_date || 'Recent'})
+                  </span>
+                ) : pendingReviewCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                    {pendingReviewCount} Report Awaiting Review
                   </span>
                 ) : null}
               </div>
               <p className="mt-1 text-xs text-slate-500 leading-relaxed max-w-2xl">
-                {latestReport
-                  ? `Displaying laboratory biomarker values from ${latestReport.laboratory_name || 'your latest report'} for ${latestReport.patient_name || displayName}.`
-                  : 'Upload your blood test report in PDF, JPG, or PNG format to store it securely and review your laboratory biomarkers.'}
+                {latestConfirmedReport
+                  ? `Displaying confirmed laboratory biomarkers from ${latestConfirmedReport.laboratory_name || 'your latest report'} for ${latestConfirmedReport.patient_name || displayName}.`
+                  : 'Upload your PDF/image blood report for backend OCR extraction or enter structured laboratory values manually.'}
               </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              handleRemoveFile();
-              setUploadModalOpen(true);
-            }}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] transition-colors shrink-0 cursor-pointer"
-          >
-            <FileUp className="h-4 w-4" />
-            Upload Report
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={openManualModal}
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7]/40 transition-colors cursor-pointer"
+            >
+              <ClipboardEdit className="h-4 w-4" />
+              Enter Values Manually
+            </button>
+            <button
+              type="button"
+              onClick={openUploadModal}
+              className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#166534] px-5 py-2.5 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] transition-colors cursor-pointer"
+            >
+              <FileUp className="h-4 w-4" />
+              Upload PDF / Report
+            </button>
+          </div>
+        </div>
+
+        {/* Medical Safety Disclaimer */}
+        <div className="mt-4 rounded-xl bg-amber-50/75 border border-amber-200 px-4 py-2.5 flex items-start gap-2 text-[11px] text-amber-900 leading-relaxed">
+          <Info className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+          <span>
+            <strong>Informational Tracking Only:</strong> Vitanex AI stores and displays your verified laboratory
+            values without modifying report units or diagnosing medical conditions. Laboratory values should always
+            be interpreted by a qualified healthcare professional.
+          </span>
         </div>
       </section>
 
-      {/* Biomarker Cards Grid (Only rendered when user has saved report data) */}
-      {latestReport ? (
+      {/* Pending Review Prompt (when user uploaded OCR draft but hasn't confirmed yet) */}
+      {!latestConfirmedReport && pendingReviewCount > 0 && (
+        <section className="rounded-2xl bg-amber-50/70 border border-amber-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertCircle className="h-5 w-5 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <h3 className="text-sm font-bold text-amber-950">Unconfirmed OCR Draft Pending Review</h3>
+              <p className="text-xs text-amber-800 mt-0.5">
+                Unverified OCR values are never displayed as confirmed results. Click &ldquo;Review &amp; Confirm&rdquo; on a draft below to verify and save.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Confirmed Biomarker Overview Grid & Breakdown */}
+      {latestConfirmedReport ? (
         <>
           <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
             {activeBiomarkers.map((item) => {
-              const isOptimal = item.status === 'Optimal' || item.status === 'Normal';
+              const isNormal = item.status === 'Within Lab Range' || item.status === 'Recorded' || item.status === 'Recorded (No lab range)';
+              const isOut = item.status.startsWith('Outside Range');
               return (
                 <div
                   key={item.id}
@@ -462,13 +694,14 @@ export default function BloodReports() {
                         {item.category}
                       </span>
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          isOptimal
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          isOut
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : isNormal && item.value !== '—'
                             ? 'bg-[#DCFCE7] text-[#166534]'
-                            : 'bg-amber-50 text-amber-700'
+                            : 'bg-slate-100 text-slate-500'
                         }`}
                       >
-                        <CheckCircle2 className="h-3 w-3" />
                         {item.status}
                       </span>
                     </div>
@@ -476,13 +709,15 @@ export default function BloodReports() {
                     <h3 className="mt-3 text-sm font-bold text-[#1E293B]">{item.marker}</h3>
                     <div className="mt-2 flex items-baseline gap-1.5">
                       <span className="text-2xl font-bold text-[#166534]">{item.value}</span>
-                      <span className="text-xs font-medium text-slate-500">{item.unit}</span>
+                      {item.unit && item.value !== '—' && (
+                        <span className="text-xs font-medium text-slate-500">{item.unit}</span>
+                      )}
                     </div>
                   </div>
 
                   <div className="mt-4 pt-3 border-t border-slate-100">
                     <p className="text-[11px] text-slate-400">
-                      Ref: <span className="font-medium text-slate-600">{item.referenceRange}</span>
+                      Lab Ref: <span className="font-medium text-slate-600">{item.referenceRange}</span>
                     </p>
                   </div>
                 </div>
@@ -494,17 +729,19 @@ export default function BloodReports() {
           <section className="rounded-2xl bg-white border border-slate-200/70 shadow-sm overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-b border-slate-100">
               <div>
-                <h3 className="text-base font-bold text-[#1E293B]">
-                  Laboratory Biomarker Breakdown
-                </h3>
+                <h3 className="text-base font-bold text-[#1E293B]">Laboratory Biomarker Breakdown</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Biomarkers from report dated {latestReport.report_date} ({latestReport.laboratory_name})
+                  Confirmed values from report dated {latestConfirmedReport.report_date} ({latestConfirmedReport.laboratory_name})
                 </p>
               </div>
-              <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F8FAF7] border border-slate-200 px-3 py-1 text-xs font-medium text-slate-500">
-                <FileText className="h-3.5 w-3.5 text-[#166534]" />
-                Report #{String(latestReport.id).slice(0, 8)}
-              </span>
+              <button
+                type="button"
+                onClick={() => openExistingReviewModal(latestConfirmedReport)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#F8FAF7] border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7] cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Edit Confirmed Values</span>
+              </button>
             </div>
 
             <div className="overflow-x-auto">
@@ -512,10 +749,10 @@ export default function BloodReports() {
                 <thead>
                   <tr className="bg-[#F8FAF7] border-b border-slate-100 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     <th className="py-3.5 px-6">Test Name</th>
-                    <th className="py-3.5 px-4">Value</th>
-                    <th className="py-3.5 px-4">Reference Range</th>
-                    <th className="py-3.5 px-4">Status</th>
-                    <th className="py-3.5 px-6">Nutritional Context</th>
+                    <th className="py-3.5 px-4">Confirmed Value</th>
+                    <th className="py-3.5 px-4">Lab Reference Range</th>
+                    <th className="py-3.5 px-4">Range Flag</th>
+                    <th className="py-3.5 px-6">Notes</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
@@ -526,12 +763,22 @@ export default function BloodReports() {
                         <p className="text-[11px] text-slate-400">{row.category}</p>
                       </td>
                       <td className="py-4 px-4 font-bold text-[#166534]">
-                        {row.value} <span className="text-xs font-normal text-slate-500">{row.unit}</span>
+                        {row.value}{' '}
+                        {row.unit && row.value !== '—' && (
+                          <span className="text-xs font-normal text-slate-500">{row.unit}</span>
+                        )}
                       </td>
                       <td className="py-4 px-4 text-xs text-slate-600">{row.referenceRange}</td>
                       <td className="py-4 px-4">
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#DCFCE7] px-2.5 py-1 text-xs font-semibold text-[#166534]">
-                          <span className="h-1.5 w-1.5 rounded-full bg-[#10B981]" />
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
+                            row.status.startsWith('Outside')
+                              ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                              : row.value !== '—'
+                              ? 'bg-[#DCFCE7] text-[#166534]'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
                           {row.status}
                         </span>
                       </td>
@@ -556,11 +803,11 @@ export default function BloodReports() {
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-bold text-[#1E293B]">Blood Report History</h3>
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#F8FAF7] border border-slate-200/80 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-                  Supabase Storage
+                  Private Supabase Storage
                 </span>
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Saved laboratory reports and documents for{' '}
+                Saved reports, review drafts, and PDF links for{' '}
                 <strong className="text-[#1E293B]">{displayName}</strong>
               </p>
             </div>
@@ -570,14 +817,13 @@ export default function BloodReports() {
             type="button"
             onClick={loadReports}
             disabled={isLoadingHistory}
-            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-[#F8FAF7] hover:text-[#166534] disabled:opacity-50 transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-600 hover:bg-[#F8FAF7] hover:text-[#166534] disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${isLoadingHistory ? 'animate-spin text-[#166534]' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
 
-        {/* Loading State */}
         {isLoadingHistory && (
           <div className="rounded-2xl bg-white p-8 border border-slate-200/70 shadow-sm text-center">
             <Loader2 className="h-6 w-6 animate-spin text-[#166534] mx-auto mb-2" />
@@ -585,7 +831,6 @@ export default function BloodReports() {
           </div>
         )}
 
-        {/* Error State */}
         {!isLoadingHistory && historyError && (
           <div className="rounded-2xl bg-amber-50 border border-amber-200 p-5 text-amber-900 shadow-sm">
             <div className="flex items-start gap-3">
@@ -593,33 +838,35 @@ export default function BloodReports() {
               <div className="flex-1">
                 <h4 className="text-sm font-bold text-amber-900">Unable to load report history</h4>
                 <p className="text-xs text-amber-700 mt-1 leading-relaxed">
-                  {historyError.message ||
-                    'Please make sure the table "blood_reports" has been created in your Supabase SQL Editor.'}
+                  {historyError.message || 'Please make sure the blood_reports table exists in Supabase.'}
                 </p>
               </div>
             </div>
           </div>
         )}
 
-        {/* Empty State */}
         {!isLoadingHistory && !historyError && savedReports.length === 0 && (
           <div className="rounded-2xl bg-white p-8 border border-slate-200/70 shadow-sm text-center">
             <div className="inline-flex items-center justify-center h-12 w-12 rounded-2xl bg-[#F8FAF7] border border-slate-200 text-slate-400 mb-3">
               <FileUp className="h-6 w-6" />
             </div>
-            <h4 className="text-sm font-bold text-[#1E293B]">No blood reports uploaded yet.</h4>
+            <h4 className="text-sm font-bold text-[#1E293B]">No blood reports saved yet.</h4>
             <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto leading-relaxed">
-              Upload your first lab report (PDF, PNG, or JPG) using the &ldquo;Upload Report&rdquo;
-              button above to extract and store your biomarker records.
+              Upload a lab PDF/image or click &ldquo;Enter Values Manually&rdquo; above to record your laboratory biomarkers securely.
             </p>
           </div>
         )}
 
-        {/* Report Cards List */}
         {!isLoadingHistory && !historyError && savedReports.length > 0 && (
           <div className="space-y-3.5">
             {savedReports.map((report, idx) => {
               const isDeleting = deletingReportId === report.id;
+              const statusStr = report.processing_status || 'confirmed';
+              const isConfirmed = statusStr === 'confirmed';
+              const isReviewReq = statusStr === 'review_required';
+              const filePath = report.storage_path || report.original_file_path;
+              const units = report.units || {};
+
               return (
                 <div
                   key={report.id || idx}
@@ -627,40 +874,74 @@ export default function BloodReports() {
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                     <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#DCFCE7] px-2.5 py-1 text-xs font-semibold text-[#166534]">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                          isConfirmed
+                            ? 'bg-[#DCFCE7] text-[#166534] border-emerald-200'
+                            : isReviewReq
+                            ? 'bg-amber-50 text-amber-800 border-amber-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {isConfirmed ? 'Confirmed' : isReviewReq ? 'Review Required' : statusStr}
+                      </span>
+
+                      <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#DCFCE7]/70 px-2.5 py-1 text-xs font-semibold text-[#166534]">
                         <Calendar className="h-3.5 w-3.5" />
-                        {report.report_date || 'Date not specified'}
+                        {report.report_date || 'Date not set'}
                       </span>
-                      <span className="text-xs font-medium text-slate-400">
-                        ID: {report.id ? String(report.id).slice(0, 8) + '...' : `#${idx + 1}`}
-                      </span>
+
+                      {report.original_filename && (
+                        <span className="rounded-full bg-[#F8FAF7] border border-slate-200 px-2.5 py-0.5 text-[11px] text-slate-600 truncate max-w-[180px]">
+                          {report.original_filename}
+                        </span>
+                      )}
+
                       <span className="rounded-full bg-[#F8FAF7] border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600">
-                        Lab: {report.laboratory_name || 'General Lab'}
-                      </span>
-                      <span className="rounded-full bg-[#F8FAF7] border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600">
-                        Patient: {report.patient_name || displayName}
+                        Lab: {report.laboratory_name || 'Not specified'}
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedHistoryReport(report)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#F8FAF7] border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7] transition-colors"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                        <span>View Report</span>
-                      </button>
-
-                      {report.original_file_path && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                      {isReviewReq ? (
                         <button
                           type="button"
-                          onClick={() => handleViewOriginalFile(report.original_file_path)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-[#F8FAF7] hover:text-[#166534] transition-colors"
-                          title="Open original document in new tab"
+                          onClick={() => openExistingReviewModal(report)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#14532D] transition-colors cursor-pointer"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Review &amp; Confirm</span>
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedHistoryReport(report)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-[#F8FAF7] border border-slate-200 px-3 py-1.5 text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7] transition-colors cursor-pointer"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>View Report</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openExistingReviewModal(report)}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-[#F8FAF7] hover:text-[#166534] transition-colors cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit</span>
+                          </button>
+                        </>
+                      )}
+
+                      {filePath && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewOriginalFile(filePath)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-[#F8FAF7] hover:text-[#166534] transition-colors cursor-pointer"
+                          title="Open private report via short-lived signed URL"
                         >
                           <ExternalLink className="h-3.5 w-3.5" />
-                          <span>Original File</span>
+                          <span>Original PDF</span>
                         </button>
                       )}
 
@@ -668,45 +949,40 @@ export default function BloodReports() {
                         type="button"
                         onClick={() => handleDeleteReport(report)}
                         disabled={isDeleting}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-50 transition-colors"
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-200 px-3 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 hover:border-rose-200 disabled:opacity-50 transition-colors cursor-pointer"
                       >
-                        {isDeleting ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Trash2 className="h-3.5 w-3.5" />}
+                        {isDeleting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
                         <span>Delete</span>
                       </button>
                     </div>
                   </div>
 
-                  {/* Biomarkers Quick Summary Pills */}
+                  {/* Confirmed Biomarker Pills (or Unverified Draft summary) */}
                   <div className="mt-3.5 flex flex-wrap gap-2">
-                    {report.hemoglobin && (
-                      <span className="rounded-lg bg-[#F8FAF7] border border-slate-200/70 px-2.5 py-1 text-xs">
-                        <strong className="text-slate-600">Hb:</strong>{' '}
-                        <span className="font-bold text-[#166534]">{report.hemoglobin} g/dL</span>
+                    {isReviewReq ? (
+                      <span className="text-xs italic text-amber-700">
+                        OCR extraction staged — open &ldquo;Review &amp; Confirm&rdquo; to inspect extracted markers and confirm accuracy.
                       </span>
-                    )}
-                    {report.vitamin_d && (
-                      <span className="rounded-lg bg-[#F8FAF7] border border-slate-200/70 px-2.5 py-1 text-xs">
-                        <strong className="text-slate-600">Vit D:</strong>{' '}
-                        <span className="font-bold text-[#166534]">{report.vitamin_d} ng/mL</span>
-                      </span>
-                    )}
-                    {report.vitamin_b12 && (
-                      <span className="rounded-lg bg-[#F8FAF7] border border-slate-200/70 px-2.5 py-1 text-xs">
-                        <strong className="text-slate-600">Vit B12:</strong>{' '}
-                        <span className="font-bold text-[#166534]">{report.vitamin_b12} pg/mL</span>
-                      </span>
-                    )}
-                    {report.serum_iron && (
-                      <span className="rounded-lg bg-[#F8FAF7] border border-slate-200/70 px-2.5 py-1 text-xs">
-                        <strong className="text-slate-600">Iron:</strong>{' '}
-                        <span className="font-bold text-[#166534]">{report.serum_iron} µg/dL</span>
-                      </span>
-                    )}
-                    {report.calcium && (
-                      <span className="rounded-lg bg-[#F8FAF7] border border-slate-200/70 px-2.5 py-1 text-xs">
-                        <strong className="text-slate-600">Calcium:</strong>{' '}
-                        <span className="font-bold text-[#166534]">{report.calcium} mg/dL</span>
-                      </span>
+                    ) : (
+                      BIOMARKER_CONFIG.map((cfg) => {
+                        const val = report.display_values?.[cfg.key] ?? report[cfg.key];
+                        if (val === null || val === undefined || val === '') return null;
+                        return (
+                          <span
+                            key={cfg.key}
+                            className="rounded-lg bg-[#F8FAF7] border border-slate-200/70 px-2.5 py-1 text-xs"
+                          >
+                            <strong className="text-slate-600">{cfg.shortLabel}:</strong>{' '}
+                            <span className="font-bold text-[#166534]">
+                              {val} {units[cfg.key] || ''}
+                            </span>
+                          </span>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -716,318 +992,411 @@ export default function BloodReports() {
         )}
       </section>
 
-      {/* Upload & Extraction Modal */}
+      {/* Upload / Review / Manual Entry Modal */}
       <Modal
-        isOpen={uploadModalOpen}
+        isOpen={modalOpen}
         onClose={() => {
           if (!isSaving && !isProcessing) {
-            handleRemoveFile();
-            setUploadModalOpen(false);
+            resetModalState();
+            setModalOpen(false);
           }
         }}
-        title="Upload & Extract Blood Test Report"
-        subtitle="Automatic browser-side PDF text extraction and OCR (PDF, PNG, JPG)"
-        maxWidth="max-w-2xl"
+        title={
+          modalMode === 'manual'
+            ? 'Enter Structured Blood Report Values'
+            : modalMode === 'edit_review'
+            ? 'Review & Confirm Laboratory Biomarkers'
+            : 'Upload & Process Blood Test Report'
+        }
+        subtitle={
+          modalMode === 'manual'
+            ? 'Enter available laboratory biomarkers with original units (partial entry allowed)'
+            : 'Validated & OCR-processed securely via FastAPI Backend and private Supabase Storage'
+        }
+        maxWidth="max-w-3xl"
       >
         <div className="space-y-5">
-          {/* File Picker & Drag-and-Drop Area */}
-          {!selectedFile ? (
-            <div
-              onDragEnter={handleDrag}
-              onDragLeave={handleDrag}
-              onDragOver={handleDrag}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center cursor-pointer transition-colors ${
-                dragActive
-                  ? 'border-[#166534] bg-[#DCFCE7]/40'
-                  : 'border-slate-300 bg-[#F8FAF7] hover:border-emerald-300 hover:bg-[#DCFCE7]/20'
-              }`}
-            >
-              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#DCFCE7] text-[#166534] mb-3">
-                <UploadCloud className="h-7 w-7" />
-              </div>
-              <p className="text-sm font-bold text-[#1E293B]">
-                Drag and drop your report here, or <span className="text-[#166534] underline">browse</span>
-              </p>
-              <p className="text-xs text-slate-400 mt-1">
-                Supports PDF (text or scanned), PNG, JPG, JPEG &bull; Max {MAX_FILE_SIZE_MB}MB
-              </p>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/*"
-                onChange={handleFileChange}
-                className="hidden"
-              />
-            </div>
-          ) : (
-            /* Selected File Card */
-            <div className="rounded-xl bg-[#F8FAF7] border border-slate-200 p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                {filePreviewUrl ? (
-                  <img
-                    src={filePreviewUrl}
-                    alt="Report preview thumbnail"
-                    className="h-12 w-12 rounded-lg object-cover border border-slate-200 shrink-0"
-                  />
-                ) : (
-                  <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-rose-50 text-rose-600 border border-rose-100 shrink-0">
-                    <FileText className="h-6 w-6" />
-                  </div>
-                )}
-                <div className="min-w-0">
-                  <p className="text-xs font-bold text-[#1E293B] truncate">{selectedFile.name}</p>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    {(selectedFile.size / 1024).toFixed(1)} KB &bull;{' '}
-                    {selectedFile.type || 'Document'}
-                  </p>
-                </div>
-              </div>
-
-              {!isProcessing && !isSaving && (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleRemoveFile}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 transition-colors"
-                    title="Remove file"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Processing / OCR Progress Bar */}
-          {isProcessing && (
-            <div className="rounded-xl bg-[#DCFCE7]/40 border border-emerald-200 p-4 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-[#166534] flex items-center gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  {processStage || 'Processing document...'}
-                </span>
-                <span className="font-bold text-[#166534]">{processProgress}%</span>
-              </div>
-              <div className="w-full bg-white rounded-full h-2 overflow-hidden border border-emerald-200">
+          {/* File Dropzone (Shown during Upload before extraction is staged) */}
+          {modalMode === 'upload' && !reviewForm && (
+            <>
+              {!selectedFile ? (
                 <div
-                  className="bg-[#166534] h-2 rounded-full transition-all duration-300"
-                  style={{ width: `${processProgress}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500">
-                All extraction runs locally in your browser. No files are sent to external OCR APIs.
-              </p>
-            </div>
-          )}
-
-          {/* Start Extraction Button (if file selected but not yet extracted) */}
-          {selectedFile && !isProcessing && !extractedReview && (
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={handleRemoveFile}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleProcessDocument}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#166534] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D]"
-              >
-                <Sparkles className="h-4 w-4" />
-                Process &amp; Extract Biomarkers
-              </button>
-            </div>
-          )}
-
-          {/* Extraction Review Form (Editable) */}
-          {extractedReview && (
-            <div className="space-y-4 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h4 className="text-sm font-bold text-[#1E293B]">Biomarker Extraction Review</h4>
-                  <p className="text-xs text-slate-500">
-                    Verify and edit extracted values before saving to Supabase
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowRawText((prev) => !prev)}
-                  className="text-xs font-semibold text-[#166534] hover:underline"
+                  onDragEnter={handleDrag}
+                  onDragLeave={handleDrag}
+                  onDragOver={handleDrag}
+                  onDrop={handleDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center cursor-pointer transition-colors ${
+                    dragActive
+                      ? 'border-[#166534] bg-[#DCFCE7]/40'
+                      : 'border-slate-300 bg-[#F8FAF7] hover:border-emerald-300 hover:bg-[#DCFCE7]/20'
+                  }`}
                 >
-                  {showRawText ? 'Hide Raw Text' : 'View Extracted Text'}
-                </button>
-              </div>
+                  <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#DCFCE7] text-[#166534] mb-3">
+                    <UploadCloud className="h-7 w-7" />
+                  </div>
+                  <p className="text-sm font-bold text-[#1E293B]">
+                    Drag and drop your PDF report here, or <span className="text-[#166534] underline">browse</span>
+                  </p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Supports text-based PDFs, scanned PDFs, PNG, JPG &bull; Max {MAX_FILE_SIZE_MB} MB
+                  </p>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/*"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl bg-[#F8FAF7] border border-slate-200 p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {filePreviewUrl ? (
+                      <img
+                        src={filePreviewUrl}
+                        alt="Report preview"
+                        className="h-12 w-12 rounded-lg object-cover border border-slate-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-rose-50 text-rose-600 border border-rose-100 shrink-0">
+                        <FileText className="h-6 w-6" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#1E293B] truncate">{selectedFile.name}</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {(selectedFile.size / 1024).toFixed(1)} KB &bull; {selectedFile.type || 'PDF Document'}
+                      </p>
+                    </div>
+                  </div>
 
-              {/* Raw Extracted Text Drawer (for transparency) */}
-              {showRawText && (
-                <div className="rounded-xl bg-[#F8FAF7] border border-slate-200 p-3 max-h-36 overflow-y-auto text-[11px] font-mono text-slate-600 whitespace-pre-wrap">
-                  {extractedReview.raw_text || 'No text extracted.'}
+                  {!isProcessing && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        resetModalState();
+                      }}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200 hover:text-slate-600 cursor-pointer"
+                      title="Remove selected file"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
                 </div>
               )}
 
-              {/* General Metadata Fields */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label htmlFor="patient_name" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Patient Name
-                  </label>
-                  <input
-                    id="patient_name"
-                    type="text"
-                    value={extractedReview.patient_name}
-                    onChange={(e) =>
-                      setExtractedReview((prev) => ({ ...prev, patient_name: e.target.value }))
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3 py-2 text-xs text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="report_date" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Report Date
-                  </label>
-                  <input
-                    id="report_date"
-                    type="date"
-                    value={extractedReview.report_date}
-                    onChange={(e) =>
-                      setExtractedReview((prev) => ({ ...prev, report_date: e.target.value }))
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3 py-2 text-xs text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="laboratory_name" className="block text-[11px] font-semibold text-slate-600 mb-1">
-                    Laboratory Name
-                  </label>
-                  <input
-                    id="laboratory_name"
-                    type="text"
-                    placeholder="e.g. Quest Diagnostics"
-                    value={extractedReview.laboratory_name}
-                    onChange={(e) =>
-                      setExtractedReview((prev) => ({ ...prev, laboratory_name: e.target.value }))
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3 py-2 text-xs text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              {/* Editable Biomarkers List */}
-              <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                {Object.entries(extractedReview.biomarkers).map(([key, item]) => {
-                  const label =
-                    key === 'hemoglobin'
-                      ? 'Hemoglobin (Hb)'
-                      : key === 'vitamin_d'
-                      ? 'Vitamin D (25-OH)'
-                      : key === 'vitamin_b12'
-                      ? 'Vitamin B12'
-                      : key === 'serum_iron'
-                      ? 'Serum Iron'
-                      : 'Calcium';
-
-                  const isFound = item.status === 'Successfully extracted';
-
-                  return (
-                    <div
-                      key={key}
-                      className="rounded-xl border border-slate-200 p-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              {/* Upload + Backend OCR Progress */}
+              {isProcessing && (
+                <div className="rounded-xl bg-[#DCFCE7]/40 border border-emerald-200 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[#166534] flex items-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      {uploadPercent < 80
+                        ? `Uploading PDF securely (${uploadPercent}%)...`
+                        : 'Running backend PDF validation & OCR extraction...'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelUpload}
+                      className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
                     >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-bold text-[#1E293B]">{label}</span>
-                          <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                              isFound
-                                ? 'bg-[#DCFCE7] text-[#166534]'
-                                : item.value
-                                ? 'bg-amber-50 text-amber-700'
-                                : 'bg-slate-100 text-slate-500'
-                            }`}
-                          >
-                            {item.status}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          Ref Range: {item.referenceRange}
-                        </p>
-                      </div>
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="w-full bg-white rounded-full h-2 overflow-hidden border border-emerald-200">
+                    <div
+                      className="bg-[#166534] h-2 rounded-full transition-all duration-300"
+                      style={{ width: `${uploadPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
 
-                      <div className="flex items-center gap-2 shrink-0">
-                        <input
-                          type="number"
-                          step="any"
-                          placeholder="e.g. 14.2"
-                          value={item.value}
-                          onChange={(e) =>
-                            handleBiomarkerValueChange(key, 'value', e.target.value)
-                          }
-                          className="w-28 rounded-lg border border-slate-200 bg-[#F8FAF7] px-3 py-1.5 text-xs font-bold text-[#166534] focus:border-[#166534] focus:bg-white focus:outline-none"
-                        />
-                        <span className="text-xs font-semibold text-slate-500 w-12 text-left">
-                          {item.unit}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+              {/* Meaningful Error + Retry */}
+              {uploadError && !isProcessing && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start justify-between gap-3 text-xs text-rose-800">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                    <span>{uploadError}</span>
+                  </div>
+                  {selectedFile && (
+                    <button
+                      type="button"
+                      onClick={handleUploadAndProcess}
+                      className="inline-flex items-center gap-1 rounded-lg bg-white border border-rose-200 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Retry</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
-              {/* Form Action Buttons */}
-              <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={handleRemoveFile}
-                  disabled={isSaving}
-                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Upload Another File
-                </button>
-
-                <div className="flex items-center gap-2">
+              {selectedFile && !isProcessing && (
+                <div className="flex justify-end gap-3 pt-2">
                   <button
                     type="button"
-                    onClick={() => setUploadModalOpen(false)}
-                    disabled={isSaving}
-                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                    onClick={() => {
+                      resetModalState();
+                      setModalOpen(false);
+                    }}
+                    className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
-                    onClick={handleSaveReport}
-                    disabled={isSaving}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#166534] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] disabled:opacity-60 transition-colors"
+                    onClick={handleUploadAndProcess}
+                    className="inline-flex items-center gap-2 rounded-xl bg-[#166534] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] cursor-pointer"
                   >
-                    {isSaving ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Saving to Supabase...</span>
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" />
-                        <span>Save Report</span>
-                      </>
-                    )}
+                    <Sparkles className="h-4 w-4" />
+                    Upload &amp; Extract Biomarkers
                   </button>
                 </div>
+              )}
+            </>
+          )}
+
+          {/* Review / Structured Manual Entry Form */}
+          {reviewForm && (
+            <div className="space-y-4">
+              {extractionMethod && (
+                <div className="rounded-xl bg-[#DCFCE7]/50 border border-emerald-200 px-3.5 py-2 text-xs text-[#166534] flex items-center justify-between gap-2">
+                  <span>
+                    Processed via{' '}
+                    <strong>
+                      {extractionMethod === 'pdf_text'
+                        ? 'Direct PDF Text Extraction'
+                        : extractionMethod === 'pdf_ocr'
+                        ? 'Scanned PDF OCR'
+                        : 'Image OCR'}
+                    </strong>
+                    . Missing biomarkers were not fabricated — enter them manually if needed.
+                  </span>
+                </div>
+              )}
+
+              {/* Metadata Inputs */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label htmlFor="br_patient" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Patient Name
+                  </label>
+                  <input
+                    id="br_patient"
+                    type="text"
+                    value={reviewForm.patient_name}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, patient_name: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3 py-2 text-xs text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="br_date" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Report Date
+                  </label>
+                  <input
+                    id="br_date"
+                    type="date"
+                    value={reviewForm.report_date}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, report_date: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3 py-2 text-xs text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="br_lab" className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Laboratory Name (Optional)
+                  </label>
+                  <input
+                    id="br_lab"
+                    type="text"
+                    placeholder="e.g. Quest Diagnostics"
+                    value={reviewForm.laboratory_name}
+                    onChange={(e) =>
+                      setReviewForm((p) => ({ ...p, laboratory_name: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3 py-2 text-xs text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {/* Biomarkers Grid */}
+              <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
+                {BIOMARKER_CONFIG.map((cfg) => {
+                  const item = reviewForm.biomarkers[cfg.key] || {};
+                  const hasExtracted = item.extractedValue !== null && item.extractedValue !== undefined;
+                  const errMsg = fieldErrors[cfg.key];
+
+                  return (
+                    <div
+                      key={cfg.key}
+                      className={`rounded-xl border p-3.5 bg-white space-y-2 ${
+                        errMsg ? 'border-rose-300 ring-1 ring-rose-100' : 'border-slate-200'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-bold text-[#1E293B]">{cfg.label}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              item.status === 'extracted'
+                                ? 'bg-[#DCFCE7] text-[#166534]'
+                                : item.value
+                                ? 'bg-emerald-50 text-[#166534]'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {item.status === 'extracted'
+                              ? `Extracted${item.sourcePage ? ` (Page ${item.sourcePage})` : ''}`
+                              : item.value
+                              ? 'Manual entry'
+                              : 'Not reported — enter manually if available'}
+                          </span>
+                        </div>
+
+                        {hasExtracted && (
+                          <span className="text-[11px] text-slate-500">
+                            Original OCR: <strong>{item.extractedValue} {item.extractedUnit}</strong>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                            Value (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="Not reported"
+                            value={item.value}
+                            onChange={(e) => {
+                              handleBiomarkerFieldChange(cfg.key, 'value', e.target.value);
+                              if (e.target.value.trim() && !item.unit) {
+                                handleBiomarkerFieldChange(cfg.key, 'unit', cfg.defaultUnit);
+                              }
+                            }}
+                            className="w-full rounded-lg border border-slate-200 bg-[#F8FAF7] px-3 py-1.5 text-xs font-bold text-[#166534] focus:border-[#166534] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                            Report Unit (Preserved)
+                          </label>
+                          <select
+                            value={item.unit}
+                            onChange={(e) =>
+                              handleBiomarkerFieldChange(cfg.key, 'unit', e.target.value)
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-[#F8FAF7] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B] focus:border-[#166534] focus:bg-white focus:outline-none"
+                          >
+                            <option value="">Select unit...</option>
+                            {cfg.units.map((u) => (
+                              <option key={u} value={u}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-medium text-slate-500 mb-0.5">
+                            Lab Reference Range (Optional)
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. 13.5 - 17.5"
+                            value={item.referenceRange}
+                            onChange={(e) =>
+                              handleBiomarkerFieldChange(cfg.key, 'referenceRange', e.target.value)
+                            }
+                            className="w-full rounded-lg border border-slate-200 bg-[#F8FAF7] px-3 py-1.5 text-xs text-slate-700 focus:border-[#166534] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
+                      {errMsg && (
+                        <p className="text-[11px] font-medium text-rose-600">{errMsg}</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {fieldErrors._form && (
+                <p className="text-xs font-medium text-rose-600">{fieldErrors._form}</p>
+              )}
+
+              {/* Explicit User Confirmation Checkbox */}
+              <label
+                className={`flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-xs cursor-pointer ${
+                  fieldErrors._confirm
+                    ? 'border-rose-300 bg-rose-50/50 text-rose-900'
+                    : 'border-slate-200 bg-[#F8FAF7] text-[#1E293B]'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={userConfirmed}
+                  onChange={(e) => {
+                    setUserConfirmed(e.target.checked);
+                    setFieldErrors((p) => ({ ...p, _confirm: '' }));
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded accent-[#166534]"
+                />
+                <span>
+                  I have reviewed these values, units, and reference ranges against my original blood report and confirm they are accurate.
+                </span>
+              </label>
+
+              {/* Modal Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={handleDiscardDraft}
+                  disabled={isSaving}
+                  className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  {stagedReportId && modalMode === 'upload' ? 'Discard Draft' : 'Cancel'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleConfirmAndSave}
+                  disabled={isSaving || !userConfirmed}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#166534] px-5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#14532D] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Confirming &amp; Saving...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Confirm &amp; Save Report</span>
+                    </>
+                  )}
+                </button>
               </div>
             </div>
           )}
         </div>
       </Modal>
 
-      {/* View Saved Report Details Modal */}
+      {/* View Confirmed Report Details Modal */}
       {selectedHistoryReport && (
         <Modal
           isOpen={Boolean(selectedHistoryReport)}
           onClose={() => setSelectedHistoryReport(null)}
-          title="Blood Report Details"
+          title="Confirmed Blood Report Details"
           subtitle={`Report Date: ${selectedHistoryReport.report_date || 'N/A'} • Lab: ${selectedHistoryReport.laboratory_name || 'N/A'}`}
           maxWidth="max-w-2xl"
         >
@@ -1035,97 +1404,84 @@ export default function BloodReports() {
             <div className="rounded-xl bg-[#F8FAF7] p-4 border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
               <div>
                 <span className="text-slate-400">Patient</span>
-                <p className="font-bold text-[#1E293B]">{selectedHistoryReport.patient_name || displayName}</p>
+                <p className="font-bold text-[#1E293B]">
+                  {selectedHistoryReport.patient_name || displayName}
+                </p>
               </div>
               <div>
                 <span className="text-slate-400">Report Date</span>
                 <p className="font-bold text-[#1E293B]">{selectedHistoryReport.report_date}</p>
               </div>
               <div>
-                <span className="text-slate-400">Laboratory</span>
-                <p className="font-bold text-[#1E293B]">{selectedHistoryReport.laboratory_name}</p>
+                <span className="text-slate-400">Status</span>
+                <p className="font-bold text-[#166534]">
+                  {selectedHistoryReport.processing_status === 'confirmed'
+                    ? 'Confirmed'
+                    : 'Review Required'}
+                </p>
               </div>
             </div>
 
-            {/* Biomarker Table */}
             <div className="rounded-xl border border-slate-200 overflow-hidden">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
                   <tr className="bg-[#F8FAF7] border-b border-slate-200 text-slate-500 font-semibold">
                     <th className="py-2.5 px-4">Biomarker</th>
-                    <th className="py-2.5 px-4">Value</th>
-                    <th className="py-2.5 px-4">Ref Range</th>
+                    <th className="py-2.5 px-4">Confirmed</th>
+                    <th className="py-2.5 px-4">Original OCR</th>
+                    <th className="py-2.5 px-4">Lab Ref Range</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  <tr>
-                    <td className="py-2.5 px-4 font-semibold text-[#1E293B]">Hemoglobin</td>
-                    <td className="py-2.5 px-4 font-bold text-[#166534]">
-                      {selectedHistoryReport.hemoglobin ? `${selectedHistoryReport.hemoglobin} g/dL` : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-500">
-                      {selectedHistoryReport.reference_ranges?.hemoglobin || '13.5 – 17.5 g/dL'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-semibold text-[#1E293B]">Vitamin D</td>
-                    <td className="py-2.5 px-4 font-bold text-[#166534]">
-                      {selectedHistoryReport.vitamin_d ? `${selectedHistoryReport.vitamin_d} ng/mL` : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-500">
-                      {selectedHistoryReport.reference_ranges?.vitamin_d || '30 – 100 ng/mL'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-semibold text-[#1E293B]">Vitamin B12</td>
-                    <td className="py-2.5 px-4 font-bold text-[#166534]">
-                      {selectedHistoryReport.vitamin_b12 ? `${selectedHistoryReport.vitamin_b12} pg/mL` : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-500">
-                      {selectedHistoryReport.reference_ranges?.vitamin_b12 || '200 – 900 pg/mL'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-semibold text-[#1E293B]">Serum Iron</td>
-                    <td className="py-2.5 px-4 font-bold text-[#166534]">
-                      {selectedHistoryReport.serum_iron ? `${selectedHistoryReport.serum_iron} µg/dL` : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-500">
-                      {selectedHistoryReport.reference_ranges?.serum_iron || '60 – 170 µg/dL'}
-                    </td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-semibold text-[#1E293B]">Calcium</td>
-                    <td className="py-2.5 px-4 font-bold text-[#166534]">
-                      {selectedHistoryReport.calcium ? `${selectedHistoryReport.calcium} mg/dL` : '—'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-500">
-                      {selectedHistoryReport.reference_ranges?.calcium || '8.6 – 10.2 mg/dL'}
-                    </td>
-                  </tr>
+                  {BIOMARKER_CONFIG.map((cfg) => {
+                    const val = selectedHistoryReport.display_values?.[cfg.key] ?? selectedHistoryReport[cfg.key];
+                    const unit = selectedHistoryReport.units?.[cfg.key] || '';
+                    const refRange = selectedHistoryReport.reference_ranges?.[cfg.key] || 'Not provided';
+                    const ext = selectedHistoryReport.extracted_report_data?.biomarkers?.[cfg.key];
+                    const extDisplay =
+                      ext && ext.value !== null && ext.value !== undefined
+                        ? `${ext.value} ${ext.unit || ''}`
+                        : '—';
+
+                    return (
+                      <tr key={cfg.key}>
+                        <td className="py-2.5 px-4 font-semibold text-[#1E293B]">
+                          {cfg.shortLabel}
+                        </td>
+                        <td className="py-2.5 px-4 font-bold text-[#166534]">
+                          {val !== null && val !== undefined ? `${val} ${unit}` : '—'}
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-500">{extDisplay}</td>
+                        <td className="py-2.5 px-4 text-slate-500">{refRange}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
 
-            {/* Modal Actions */}
             <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-              {selectedHistoryReport.original_file_path ? (
+              {(selectedHistoryReport.storage_path || selectedHistoryReport.original_file_path) ? (
                 <button
                   type="button"
-                  onClick={() => handleViewOriginalFile(selectedHistoryReport.original_file_path)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7]"
+                  onClick={() =>
+                    handleViewOriginalFile(
+                      selectedHistoryReport.storage_path || selectedHistoryReport.original_file_path
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#166534] hover:bg-[#DCFCE7] cursor-pointer"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />
-                  <span>Open Uploaded Document</span>
+                  <span>Open Original Document (Signed URL)</span>
                 </button>
               ) : (
-                <span className="text-xs text-slate-400">No document attached</span>
+                <span className="text-xs text-slate-400">Entered manually (no attached file)</span>
               )}
 
               <button
                 type="button"
                 onClick={() => setSelectedHistoryReport(null)}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                className="rounded-xl border border-slate-200 bg-white px-4 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 Close
               </button>
@@ -1135,12 +1491,4 @@ export default function BloodReports() {
       )}
     </div>
   );
-}
-
-function getBiomarkerStatus(val, min, max) {
-  if (val === null || val === undefined || isNaN(val)) return 'Pending';
-  const num = Number(val);
-  if (num < min) return 'Low';
-  if (num > max) return 'High';
-  return 'Normal';
 }

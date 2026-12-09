@@ -3,8 +3,8 @@ Authenticated Blood Reports API Routes.
 All operations strictly enforce JWT verification and user ownership (`current_user.id`).
 """
 
-from typing import Dict, Any
-from fastapi import APIRouter, UploadFile, File, HTTPException, status, Query, Body, Depends
+from fastapi import APIRouter, UploadFile, File, HTTPException, status, Query, Depends
+from schemas.blood_report import BloodReportCreate, BloodReportUpdate
 from services.report_service import ReportService
 from utils.auth_deps import AuthenticatedUser, get_current_user
 from utils.helpers import standard_response
@@ -12,35 +12,68 @@ from utils.helpers import standard_response
 router = APIRouter(prefix="/blood-reports", tags=["Blood Reports"])
 
 
-@router.post("/upload", summary="Upload and Validate Blood Test Report", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/upload",
+    summary="Upload, Validate, OCR-Process and Stage Blood Test Report",
+    status_code=status.HTTP_201_CREATED,
+)
 async def upload_blood_report(
     file: UploadFile = File(...),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Securely uploads and validates file into `{current_user.id}/...` in Supabase Storage.
+    Validates PDF/image, extracts laboratory text (direct PDF text or OCR fallback),
+    stores original document privately in `{current_user.id}/...`, and returns unverified
+    biomarker extraction results alongside a `review_required` report draft for user confirmation.
     """
-    report_data = await ReportService.validate_and_stage_upload(file, current_user)
+    staged_data = await ReportService.upload_and_process(file, current_user)
     return standard_response(
         status="success",
-        message=f"File '{file.filename}' uploaded and validated successfully",
-        data=report_data,
+        message=f"File '{file.filename}' processed. Please review and confirm biomarkers.",
+        data=staged_data,
     )
 
 
-@router.post("", summary="Save Extracted Blood Report to Database", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    summary="Save Structured or Manually Entered Blood Report",
+    status_code=status.HTTP_201_CREATED,
+)
 def create_blood_report(
-    payload: Dict[str, Any] = Body(...),
+    payload: BloodReportCreate,
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Record biomarker values and document metadata into `public.blood_reports` under `current_user.id`.
+    Create a new structured blood report (manual input or confirmed values) under `current_user.id`.
     """
-    saved_record = ReportService.create_report(payload, current_user)
+    saved_record = ReportService.create_report(payload.model_dump(), current_user)
     return standard_response(
         status="success",
         message="Blood report recorded successfully",
         data=saved_record,
+    )
+
+
+@router.put(
+    "/{report_id}",
+    summary="Confirm or Update Biomarker Values for an Existing Report",
+)
+def update_blood_report(
+    report_id: str,
+    payload: BloodReportUpdate,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """
+    Confirm or edit structured biomarker values for a report owned by `current_user.id`.
+    Preserves original extracted OCR output separately from confirmed values.
+    """
+    updated_record = ReportService.update_report(
+        report_id, payload.model_dump(exclude_unset=True), current_user
+    )
+    return standard_response(
+        status="success",
+        message="Confirmed blood report values saved successfully",
+        data=updated_record,
     )
 
 
@@ -57,19 +90,19 @@ def list_blood_reports(current_user: AuthenticatedUser = Depends(get_current_use
     )
 
 
-@router.get("/file-url", summary="Get Signed URL for Stored Report File")
+@router.get("/file-url", summary="Get Short-Lived Signed URL for Stored Report File")
 def get_report_file_url(
-    path: str = Query(..., description="Storage file path"),
+    path: str = Query(..., description="Private storage file path"),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Verify ownership and return a viewable URL for an uploaded blood report file.
+    Verify ownership and return a short-lived signed URL (300s) for a privately stored blood report file.
     """
     url = ReportService.get_file_url(path, current_user)
     return standard_response(
         status="success",
-        message="File URL retrieved",
-        data={"public_url": url},
+        message="Signed file URL retrieved",
+        data={"signed_url": url, "public_url": url},
     )
 
 
@@ -100,7 +133,7 @@ def delete_blood_report(
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
-    Removes blood report owned by the authenticated user from database and storage.
+    Removes blood report owned by the authenticated user from database and private storage.
     """
     ReportService.delete_report(report_id, current_user)
     return standard_response(
