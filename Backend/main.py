@@ -67,7 +67,10 @@ from routes.health import router as health_router
 from routes.auth import router as auth_router
 from routes.health_profile import router as health_profile_router, profile_router
 from routes.dashboard import router as dashboard_router
-from routes.symptom_assessment import router as symptom_assessment_router
+from routes.symptom_assessment import (
+    router as symptom_assessment_router,
+    legacy_router as symptom_assessment_legacy_router,
+)
 from routes.food_diary import router as food_diary_router
 from routes.foods import router as foods_router
 from routes.blood_reports import router as blood_reports_router
@@ -80,6 +83,7 @@ app.include_router(profile_router, prefix="/api")
 app.include_router(health_profile_router, prefix="/api")
 app.include_router(dashboard_router, prefix="/api")
 app.include_router(symptom_assessment_router, prefix="/api")
+app.include_router(symptom_assessment_legacy_router, prefix="/api")
 app.include_router(food_diary_router, prefix="/api")
 app.include_router(foods_router, prefix="/api")
 app.include_router(blood_reports_router, prefix="/api")

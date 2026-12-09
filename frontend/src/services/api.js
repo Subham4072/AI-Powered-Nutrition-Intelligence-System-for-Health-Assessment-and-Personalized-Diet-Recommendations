@@ -199,10 +199,10 @@ export const dashboardAPI = {
 };
 
 export const symptomAssessmentAPI = {
-  submit: (assessmentData) => api.post('/api/symptom-assessment', assessmentData),
-  list: () => api.get('/api/symptom-assessment'),
-  getById: (id) => api.get(`/api/symptom-assessment/${id}`),
-  delete: (id) => api.delete(`/api/symptom-assessment/${id}`),
+  submit: (assessmentData) => api.post('/api/symptom-assessments', assessmentData),
+  list: () => api.get('/api/symptom-assessments'),
+  getById: (id) => api.get(`/api/symptom-assessments/${id}`),
+  delete: (id) => api.delete(`/api/symptom-assessments/${id}`),
 };
 
 export const foodsAPI = {
