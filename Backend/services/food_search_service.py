@@ -6,6 +6,7 @@ on the backend (`Backend/.env`) and raw vendor payloads are normalized cleanly w
 fabricating missing nutrients or merging incompatible serving bases.
 """
 
+import asyncio
 import logging
 import os
 import re
@@ -351,12 +352,24 @@ def normalize_off_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _relevance_score(item: Dict[str, Any], query_lower: str) -> tuple:
+    """Rank exact/prefix matches and whole-food entries ahead of noisy branded matches."""
+    name_lower = (item.get("name") or "").strip().lower()
+    exact = 0 if name_lower == query_lower else 1
+    prefix = 0 if name_lower.startswith(query_lower) else 1
+    word_prefix = 0 if any(tok.startswith(query_lower) for tok in re.split(r"[\s,()-]+", name_lower)) else 1
+    data_type = (item.get("data_type") or "").lower()
+    is_whole_food = 0 if any(t in data_type for t in ("foundation", "sr legacy", "survey")) else 1
+    has_calories = 0 if item.get("calories") is not None else 1
+    return (exact, prefix, word_prefix, is_whole_food, has_calories, len(name_lower))
+
+
 class FoodSearchService:
     @staticmethod
     async def search_foods(
         query: str,
         source: Optional[str] = None,
-        limit: int = 12,
+        limit: int = 10,
     ) -> Dict[str, Any]:
         clean_q = (query or "").strip()
         if len(clean_q) < 2:
@@ -375,68 +388,75 @@ class FoodSearchService:
             )
 
         usda_key = (os.getenv("USDA_API_KEY") or "").strip()
-        per_source = max(4, min(limit, 15))
+        max_total = max(4, min(limit, 25))
+        per_source = max(6, min(max_total, 12))
         results: List[Dict[str, Any]] = []
         source_status: Dict[str, Any] = {}
 
-        async with httpx.AsyncClient(timeout=12.0, headers=HTTP_HEADERS) as client:
-            if want_usda:
+        async with httpx.AsyncClient(timeout=10.0, headers=HTTP_HEADERS) as client:
+            async def fetch_usda() -> List[Dict[str, Any]]:
+                if not want_usda:
+                    return []
                 if not usda_key:
                     source_status["usda"] = {
                         "status": "unconfigured",
                         "count": 0,
                         "message": "USDA_API_KEY is not configured in Backend/.env.",
                     }
-                else:
-                    try:
-                        resp = await client.post(
-                            USDA_SEARCH_URL,
-                            params={"api_key": usda_key},
-                            json={
-                                "query": clean_q,
-                                "pageSize": per_source,
-                                "dataType": [
-                                    "Foundation",
-                                    "SR Legacy",
-                                    "Survey (FNDDS)",
-                                    "Branded",
-                                ],
-                            },
-                        )
-                        if resp.status_code == 429:
-                            source_status["usda"] = {
-                                "status": "rate_limited",
-                                "count": 0,
-                                "message": "USDA API rate limit reached. Please retry shortly.",
-                            }
-                        elif resp.status_code >= 400:
-                            source_status["usda"] = {
-                                "status": "error",
-                                "count": 0,
-                                "message": f"USDA API returned status {resp.status_code}.",
-                            }
-                        else:
-                            payload = resp.json()
-                            usda_items = []
-                            for f in payload.get("foods") or []:
-                                norm = normalize_usda_food(f)
-                                if norm:
-                                    usda_items.append(norm)
-                            results.extend(usda_items)
-                            source_status["usda"] = {
-                                "status": "ok",
-                                "count": len(usda_items),
-                                "message": f"Found {len(usda_items)} items",
-                            }
-                    except Exception as exc:
-                        logger.warning(f"[FoodSearch] USDA request error: {exc}")
+                    return []
+                try:
+                    resp = await client.post(
+                        USDA_SEARCH_URL,
+                        params={"api_key": usda_key},
+                        json={
+                            "query": clean_q,
+                            "pageSize": per_source,
+                            "dataType": [
+                                "Foundation",
+                                "SR Legacy",
+                                "Survey (FNDDS)",
+                                "Branded",
+                            ],
+                        },
+                    )
+                    if resp.status_code == 429:
+                        source_status["usda"] = {
+                            "status": "rate_limited",
+                            "count": 0,
+                            "message": "USDA API rate limit reached. Please retry shortly.",
+                        }
+                        return []
+                    if resp.status_code >= 400:
                         source_status["usda"] = {
                             "status": "error",
                             "count": 0,
-                            "message": "Could not reach USDA FoodData Central API.",
+                            "message": f"USDA API returned status {resp.status_code}.",
                         }
+                        return []
+                    payload = resp.json()
+                    usda_items = [
+                        norm
+                        for f in (payload.get("foods") or [])
+                        if (norm := normalize_usda_food(f)) is not None
+                    ]
+                    source_status["usda"] = {
+                        "status": "ok",
+                        "count": len(usda_items),
+                        "message": f"Found {len(usda_items)} items",
+                    }
+                    return usda_items
+                except Exception as exc:
+                    logger.warning(f"[FoodSearch] USDA request error: {exc}")
+                    source_status["usda"] = {
+                        "status": "error",
+                        "count": 0,
+                        "message": "Could not reach USDA FoodData Central API.",
+                    }
+                    return []
 
-            if want_off:
+            async def fetch_off() -> List[Dict[str, Any]]:
+                if not want_off:
+                    return []
                 try:
                     resp = await client.get(
                         OFF_SEARCH_URL,
@@ -451,25 +471,26 @@ class FoodSearchService:
                             "count": 0,
                             "message": "OpenFoodFacts rate limit reached. Please retry shortly.",
                         }
-                    elif resp.status_code >= 400:
+                        return []
+                    if resp.status_code >= 400:
                         source_status["openfoodfacts"] = {
                             "status": "error",
                             "count": 0,
                             "message": f"OpenFoodFacts returned status {resp.status_code}.",
                         }
-                    else:
-                        payload = resp.json()
-                        off_items = []
-                        for hit in payload.get("hits") or []:
-                            norm = normalize_off_food(hit)
-                            if norm:
-                                off_items.append(norm)
-                        results.extend(off_items)
-                        source_status["openfoodfacts"] = {
-                            "status": "ok",
-                            "count": len(off_items),
-                            "message": f"Found {len(off_items)} items",
-                        }
+                        return []
+                    payload = resp.json()
+                    off_items = [
+                        norm
+                        for hit in (payload.get("hits") or [])
+                        if (norm := normalize_off_food(hit)) is not None
+                    ]
+                    source_status["openfoodfacts"] = {
+                        "status": "ok",
+                        "count": len(off_items),
+                        "message": f"Found {len(off_items)} items",
+                    }
+                    return off_items
                 except Exception as exc:
                     logger.warning(f"[FoodSearch] OpenFoodFacts request error: {exc}")
                     source_status["openfoodfacts"] = {
@@ -477,6 +498,11 @@ class FoodSearchService:
                         "count": 0,
                         "message": "Could not reach OpenFoodFacts API.",
                     }
+                    return []
+
+            usda_items, off_items = await asyncio.gather(fetch_usda(), fetch_off())
+            results.extend(usda_items)
+            results.extend(off_items)
 
         # If every queried source errored with network/rate-limit failure and none succeeded
         active_statuses = [v.get("status") for v in source_status.values() if v.get("status") != "unconfigured"]
@@ -490,6 +516,10 @@ class FoodSearchService:
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="External food databases are temporarily unreachable. Please try again.",
             )
+
+        q_lower = clean_q.lower()
+        results.sort(key=lambda item: _relevance_score(item, q_lower))
+        results = results[:max_total]
 
         return {
             "query": clean_q,

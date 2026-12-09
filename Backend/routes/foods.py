@@ -16,7 +16,7 @@ router = APIRouter(prefix="/foods", tags=["Food Database Search"])
 async def search_foods(
     q: str = Query(..., description="Food search keywords"),
     source: Optional[str] = Query("all", description="Source filter: all, usda, or openfoodfacts"),
-    limit: int = Query(12, ge=1, le=25, description="Max results per database"),
+    limit: int = Query(10, ge=1, le=25, description="Max total food suggestions returned"),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """

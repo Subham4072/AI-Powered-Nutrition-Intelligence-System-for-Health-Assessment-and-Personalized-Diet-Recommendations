@@ -110,7 +110,7 @@ async function request(endpoint, options = {}, retryOn401 = true) {
 
     return data;
   } catch (error) {
-    if (error instanceof ApiError) {
+    if (error?.name === 'AbortError' || error instanceof ApiError) {
       throw error;
     }
 
@@ -124,7 +124,7 @@ async function request(endpoint, options = {}, retryOn401 = true) {
 }
 
 export const api = {
-  get: (endpoint, params = null) => {
+  get: (endpoint, params = null, fetchOptions = {}) => {
     let url = endpoint;
     if (params) {
       const searchParams = new URLSearchParams();
@@ -134,7 +134,7 @@ export const api = {
       const queryString = searchParams.toString();
       if (queryString) url += `?${queryString}`;
     }
-    return request(url, { method: 'GET' });
+    return request(url, { method: 'GET', ...fetchOptions });
   },
 
   post: (endpoint, data = null) => {
@@ -206,7 +206,8 @@ export const symptomAssessmentAPI = {
 };
 
 export const foodsAPI = {
-  search: (q, source = 'all') => api.get('/api/foods/search', { q, source }),
+  search: (q, source = 'all', limit = 10, signal = undefined) =>
+    api.get('/api/foods/search', { q, source, limit }, signal ? { signal } : {}),
   getDetails: (foodId) => api.get(`/api/foods/${encodeURIComponent(foodId)}`),
 };
 

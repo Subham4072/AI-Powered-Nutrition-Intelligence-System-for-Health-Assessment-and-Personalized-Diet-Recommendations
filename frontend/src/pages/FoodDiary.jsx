@@ -22,6 +22,7 @@ import {
   CheckCircle2,
   Database,
   Pill,
+  X,
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import ProgressBar from '../components/ProgressBar';
@@ -92,7 +93,7 @@ export default function FoodDiary() {
   const [entryMode, setEntryMode] = useState('search'); // 'search' | 'manual'
   const [defaultMeal, setDefaultMeal] = useState('Breakfast');
 
-  // External Food Search state
+  // External Food Search (Live Autocomplete) state
   const [searchQuery, setSearchQuery] = useState('');
   const [sourceFilter, setSourceFilter] = useState('all');
   const [isSearching, setIsSearching] = useState(false);
@@ -100,6 +101,16 @@ export default function FoodDiary() {
   const [searchResults, setSearchResults] = useState([]);
   const [sourceStatus, setSourceStatus] = useState(null);
   const [hasSearched, setHasSearched] = useState(false);
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(-1);
+
+  const searchContainerRef = useRef(null);
+  const searchInputRef = useRef(null);
+  const searchOptionRefs = useRef([]);
+  const debounceTimerRef = useRef(null);
+  const searchAbortRef = useRef(null);
+  const searchSeqRef = useRef(0);
+  const searchCacheRef = useRef({});
 
   // Selected food & portion state
   const [selectedFood, setSelectedFood] = useState(null);
@@ -232,37 +243,140 @@ export default function FoodDiary() {
     setSelectedFood(null);
     setFormError('');
     setSearchError('');
+    setActiveSuggestionIdx(-1);
+    setIsDropdownOpen(false);
     setIsAddModalOpen(true);
   };
 
-  const handleSearchFoods = async (e) => {
-    if (e) e.preventDefault();
+  // Close autocomplete dropdown on outside click
+  useEffect(() => {
+    if (!isDropdownOpen) return;
+    const handleOutsideClick = (event) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target)
+      ) {
+        setIsDropdownOpen(false);
+        setActiveSuggestionIdx(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+    };
+  }, [isDropdownOpen]);
+
+  // Keep keyboard-highlighted dropdown suggestion visible inside scroll area
+  useEffect(() => {
+    if (activeSuggestionIdx >= 0 && searchOptionRefs.current[activeSuggestionIdx]) {
+      searchOptionRefs.current[activeSuggestionIdx].scrollIntoView({
+        block: 'nearest',
+      });
+    }
+  }, [activeSuggestionIdx]);
+
+  // Cleanup debounce & abort handles on unmount or modal close
+  useEffect(() => {
+    if (!isAddModalOpen) {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (searchAbortRef.current) searchAbortRef.current.abort();
+      setIsDropdownOpen(false);
+      setIsSearching(false);
+    }
+  }, [isAddModalOpen]);
+
+  // Debounced live autocomplete food search (350ms, min 2 chars, AbortController + sequence guard)
+  useEffect(() => {
+    if (!isAddModalOpen || entryMode !== 'search' || selectedFood) {
+      return;
+    }
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+    if (searchAbortRef.current) {
+      searchAbortRef.current.abort();
+      searchAbortRef.current = null;
+    }
+
     const cleanQ = searchQuery.trim();
     if (cleanQ.length < 2) {
-      setSearchError('Please enter at least 2 characters to search foods.');
+      setIsSearching(false);
+      setSearchError('');
+      setSearchResults([]);
+      setSourceStatus(null);
+      setHasSearched(false);
+      setActiveSuggestionIdx(-1);
+      return;
+    }
+
+    const cacheKey = `${sourceFilter}:${cleanQ.toLowerCase()}`;
+    const cached = searchCacheRef.current[cacheKey];
+    if (cached) {
+      setSearchResults(cached.results || []);
+      setSourceStatus(cached.source_status || null);
+      setSearchError('');
+      setHasSearched(true);
+      setIsSearching(false);
+      setActiveSuggestionIdx(-1);
+      setIsDropdownOpen(true);
       return;
     }
 
     setIsSearching(true);
     setSearchError('');
-    setHasSearched(true);
-    try {
-      const res = await foodsAPI.search(cleanQ, sourceFilter);
-      const payload = res?.data;
-      setSearchResults(payload?.results || []);
-      setSourceStatus(payload?.source_status || null);
-      setSelectedFood(null);
-    } catch (err) {
-      setSearchResults([]);
-      setSourceStatus(null);
-      setSearchError(err.message || 'Food search failed. Please check your connection.');
-    } finally {
-      setIsSearching(false);
-    }
-  };
+    setIsDropdownOpen(true);
+
+    debounceTimerRef.current = setTimeout(async () => {
+      const requestSeq = ++searchSeqRef.current;
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+
+      try {
+        const res = await foodsAPI.search(cleanQ, sourceFilter, 10, controller.signal);
+        if (requestSeq !== searchSeqRef.current) return;
+
+        const payload = res?.data || { results: [], source_status: null };
+        const cacheKeys = Object.keys(searchCacheRef.current);
+        if (cacheKeys.length >= 40) {
+          delete searchCacheRef.current[cacheKeys[0]];
+        }
+        searchCacheRef.current[cacheKey] = payload;
+
+        setSearchResults(payload.results || []);
+        setSourceStatus(payload.source_status || null);
+        setHasSearched(true);
+        setActiveSuggestionIdx(-1);
+      } catch (err) {
+        if (err?.name === 'AbortError' || requestSeq !== searchSeqRef.current) {
+          return;
+        }
+        setSearchResults([]);
+        setSourceStatus(null);
+        setHasSearched(true);
+        setSearchError(err.message || 'Unable to retrieve results. Please try again.');
+      } finally {
+        if (requestSeq === searchSeqRef.current) {
+          setIsSearching(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, [searchQuery, sourceFilter, isAddModalOpen, entryMode, selectedFood]);
 
   const handleSelectFood = (food) => {
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (searchAbortRef.current) searchAbortRef.current.abort();
     setSelectedFood(food);
+    setIsDropdownOpen(false);
+    setActiveSuggestionIdx(-1);
     setFormError('');
     const supported = food.supported_units || [food.base_unit || 'g'];
     const initialUnit = supported.includes(food.base_unit) ? food.base_unit : supported[0];
@@ -273,6 +387,44 @@ export default function FoodDiary() {
       setPortionQty(String(food.base_quantity || 100));
     }
     setPortionMeal(defaultMeal);
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!isDropdownOpen) {
+        setIsDropdownOpen(true);
+      }
+      if (searchResults.length > 0) {
+        setActiveSuggestionIdx((prev) =>
+          prev < searchResults.length - 1 ? prev + 1 : 0
+        );
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!isDropdownOpen) {
+        setIsDropdownOpen(true);
+      }
+      if (searchResults.length > 0) {
+        setActiveSuggestionIdx((prev) =>
+          prev > 0 ? prev - 1 : searchResults.length - 1
+        );
+      }
+    } else if (e.key === 'Enter') {
+      if (isDropdownOpen && searchResults.length > 0) {
+        e.preventDefault();
+        const chosen =
+          activeSuggestionIdx >= 0 ? searchResults[activeSuggestionIdx] : searchResults[0];
+        if (chosen) handleSelectFood(chosen);
+      }
+    } else if (e.key === 'Escape') {
+      if (isDropdownOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDropdownOpen(false);
+        setActiveSuggestionIdx(-1);
+      }
+    }
   };
 
   const handleAddSelectedFood = async (e) => {
@@ -943,7 +1095,11 @@ export default function FoodDiary() {
         subtitle={`Logging nutrition entry for ${selectedDate}`}
         maxWidth="max-w-3xl"
       >
-        <div className="space-y-4 max-h-[75vh] overflow-y-auto pr-1">
+        <div
+          className={`space-y-4 max-h-[75vh] overflow-y-auto pr-1 ${
+            entryMode === 'search' && !selectedFood && isDropdownOpen ? 'min-h-[360px]' : ''
+          }`}
+        >
           {/* Mode Switcher */}
           <div className="inline-flex rounded-2xl border border-[#176B38]/15 bg-[#FAF8F0] p-1">
             {[
@@ -970,109 +1126,195 @@ export default function FoodDiary() {
 
           {entryMode === 'search' ? (
             <div className="space-y-4">
-              {/* Search Bar + Source Filter */}
-              <form onSubmit={handleSearchFoods} className="space-y-2.5">
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <div className="relative flex-1">
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#617268]" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Search foods (e.g., Rolled Oats, Banana, Boiled Egg, Paneer)..."
-                      className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] pl-10 pr-4 py-2.5 text-sm text-[#202B25] focus:border-[#176B38] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <select
-                    value={sourceFilter}
-                    onChange={(e) => setSourceFilter(e.target.value)}
-                    className="rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-3.5 py-2.5 text-xs font-bold text-[#202B25] focus:border-[#176B38] focus:outline-none"
-                    aria-label="Filter food database source"
-                  >
-                    <option value="all">All Databases</option>
-                    <option value="usda">USDA Only</option>
-                    <option value="openfoodfacts">OpenFoodFacts Only</option>
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={isSearching}
-                    className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-[#176B38] hover:bg-[#135A2E] px-5 py-2.5 text-xs font-bold text-white disabled:opacity-70 cursor-pointer"
-                  >
-                    {isSearching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                    <span>{isSearching ? 'Searching...' : 'Search'}</span>
-                  </button>
-                </div>
+              {/* Live Autocomplete Search Input + Source Filter */}
+              {!selectedFood && (
+                <div ref={searchContainerRef} className="relative space-y-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <div className="relative flex-1">
+                      <Search
+                        className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#617268]"
+                        aria-hidden="true"
+                      />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={isDropdownOpen}
+                        aria-controls="food-autocomplete-listbox"
+                        aria-activedescendant={
+                          activeSuggestionIdx >= 0
+                            ? `food-suggestion-${activeSuggestionIdx}`
+                            : undefined
+                        }
+                        value={searchQuery}
+                        onFocus={() => setIsDropdownOpen(true)}
+                        onChange={(e) => {
+                          setSearchQuery(e.target.value);
+                          setIsDropdownOpen(true);
+                        }}
+                        onKeyDown={handleSearchKeyDown}
+                        placeholder="Start typing a food name (e.g., Chicken, Banana, Oats, Rice)..."
+                        className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] pl-10 pr-16 py-2.5 text-sm text-[#202B25] focus:border-[#176B38] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#DDF5D9]"
+                      />
+                      <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                        {isSearching && (
+                          <Loader2
+                            className="h-4 w-4 animate-spin text-[#176B38]"
+                            aria-label="Searching foods"
+                          />
+                        )}
+                        {searchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery('');
+                              setSearchResults([]);
+                              setHasSearched(false);
+                              setSearchError('');
+                              setSourceStatus(null);
+                              setActiveSuggestionIdx(-1);
+                              searchInputRef.current?.focus();
+                            }}
+                            className="rounded-lg p-1 text-[#617268] hover:bg-[#DDF5D9] hover:text-[#176B38] cursor-pointer"
+                            aria-label="Clear food search"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
 
-                {sourceStatus && (
-                  <div className="flex flex-wrap gap-2 text-[11px]">
-                    {Object.entries(sourceStatus).map(([src, st]) => (
-                      <span
-                        key={src}
-                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold border ${
-                          st.status === 'ok'
-                            ? 'bg-[#DDF5D9]/60 text-[#176B38] border-[#176B38]/15'
-                            : st.status === 'unconfigured'
-                            ? 'bg-amber-50 text-amber-800 border-amber-200'
-                            : 'bg-rose-50 text-rose-700 border-rose-200'
-                        }`}
-                      >
-                        <Database className="h-3 w-3" />
-                        <span>
-                          {src.toUpperCase()}: {st.message}
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </form>
-
-              {searchError && (
-                <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700 flex items-center gap-2">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{searchError}</span>
-                </div>
-              )}
-
-              {/* Step A: Food Search Results */}
-              {!selectedFood && hasSearched && !isSearching && !searchError && searchResults.length === 0 && (
-                <div className="rounded-2xl border border-[#176B38]/15 bg-[#FAF8F0] p-6 text-center text-xs text-[#617268]">
-                  No verified food records matched <strong>&ldquo;{searchQuery}&rdquo;</strong>. Try another keyword or switch to Manual Entry.
-                </div>
-              )}
-
-              {!selectedFood && searchResults.length > 0 && (
-                <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                  {searchResults.map((food) => (
-                    <button
-                      key={food.food_id}
-                      type="button"
-                      onClick={() => handleSelectFood(food)}
-                      className="w-full text-left rounded-2xl border border-[#176B38]/15 bg-[#FAF8F0]/70 hover:bg-[#DDF5D9]/40 hover:border-[#176B38]/40 p-3.5 transition-all cursor-pointer"
+                    <select
+                      value={sourceFilter}
+                      onChange={(e) => setSourceFilter(e.target.value)}
+                      className="rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-3.5 py-2.5 text-xs font-bold text-[#202B25] focus:border-[#176B38] focus:outline-none"
+                      aria-label="Filter food database source"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-[#202B25]">{food.name}</p>
-                          <p className="text-[11px] text-[#617268] mt-0.5">
-                            {food.brand ? `${food.brand} • ` : ''}
-                            Basis: per {food.base_quantity} {food.base_unit}
-                            {food.serving_description ? ` • Serving: ${food.serving_description}` : ''}
-                          </p>
-                        </div>
-                        <span className="rounded-full bg-white border border-[#176B38]/20 px-2.5 py-0.5 text-[10px] font-bold text-[#176B38] shrink-0">
-                          {food.source_label}
-                        </span>
-                      </div>
+                      <option value="all">All Databases</option>
+                      <option value="usda">USDA Only</option>
+                      <option value="openfoodfacts">OpenFoodFacts Only</option>
+                    </select>
+                  </div>
 
-                      <div className="mt-2 flex flex-wrap gap-3 text-xs text-[#4D5E54]">
-                        <span className="font-bold text-[#176B38]">
-                          {food.calories !== null ? `${food.calories} kcal` : 'Calories N/A'}
-                        </span>
-                        <span>P: {food.protein !== null ? `${food.protein}g` : 'N/A'}</span>
-                        <span>C: {food.carbohydrates !== null ? `${food.carbohydrates}g` : 'N/A'}</span>
-                        <span>F: {food.fat !== null ? `${food.fat}g` : 'N/A'}</span>
-                      </div>
-                    </button>
-                  ))}
+                  {/* Live Autocomplete Dropdown Directly Below Search Input */}
+                  {isDropdownOpen && (
+                    <div
+                      id="food-autocomplete-listbox"
+                      role="listbox"
+                      aria-label="Food search suggestions"
+                      className="absolute left-0 right-0 top-full mt-1.5 z-30 rounded-2xl border border-[#176B38]/20 bg-white shadow-xl overflow-hidden"
+                    >
+                      {searchQuery.trim().length < 2 ? (
+                        <div className="px-4 py-3.5 text-xs text-[#617268] bg-[#FAF8F0]/60">
+                          Start typing to search for food (at least 2 characters — results appear automatically).
+                        </div>
+                      ) : isSearching && searchResults.length === 0 ? (
+                        <div className="flex items-center gap-2.5 px-4 py-4 text-xs font-semibold text-[#176B38]">
+                          <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                          <span>Searching USDA &amp; OpenFoodFacts for &ldquo;{searchQuery.trim()}&rdquo;...</span>
+                        </div>
+                      ) : searchError ? (
+                        <div className="flex items-center gap-2 px-4 py-3.5 text-xs font-medium text-rose-700 bg-rose-50/70">
+                          <AlertCircle className="h-4 w-4 shrink-0" />
+                          <span>Unable to retrieve results — {searchError}</span>
+                        </div>
+                      ) : hasSearched && searchResults.length === 0 ? (
+                        <div className="px-4 py-4 text-xs text-[#617268]">
+                          No matching foods found for <strong>&ldquo;{searchQuery.trim()}&rdquo;</strong>. Try refining keywords or switch to Manual Entry.
+                        </div>
+                      ) : searchResults.length > 0 ? (
+                        <div>
+                          {sourceStatus && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#FAF8F0] border-b border-[#176B38]/10 text-[10px]">
+                              <div className="flex flex-wrap gap-1.5">
+                                {Object.entries(sourceStatus).map(([src, st]) => (
+                                  <span
+                                    key={src}
+                                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold border ${
+                                      st.status === 'ok'
+                                        ? 'bg-[#DDF5D9]/60 text-[#176B38] border-[#176B38]/15'
+                                        : st.status === 'unconfigured'
+                                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                        : 'bg-rose-50 text-rose-700 border-rose-200'
+                                    }`}
+                                  >
+                                    <Database className="h-2.5 w-2.5" />
+                                    <span>{src.toUpperCase()}: {st.message}</span>
+                                  </span>
+                                ))}
+                              </div>
+                              <span className="text-[#617268] font-medium">
+                                &uarr;&darr; navigate &bull; Enter select &bull; Esc close
+                              </span>
+                            </div>
+                          )}
+
+                          <div className="max-h-64 overflow-y-auto divide-y divide-[#176B38]/10">
+                            {searchResults.map((food, idx) => {
+                              const isActive = idx === activeSuggestionIdx;
+                              return (
+                                <button
+                                  key={food.food_id}
+                                  id={`food-suggestion-${idx}`}
+                                  ref={(el) => {
+                                    searchOptionRefs.current[idx] = el;
+                                  }}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isActive}
+                                  onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                                  onClick={() => handleSelectFood(food)}
+                                  className={`w-full text-left px-4 py-3 transition-colors cursor-pointer ${
+                                    isActive
+                                      ? 'bg-[#DDF5D9]/65 border-l-4 border-[#176B38]'
+                                      : 'hover:bg-[#FAF8F0] border-l-4 border-transparent'
+                                  }`}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-bold text-[#202B25] truncate">
+                                        {food.name}
+                                      </p>
+                                      <p className="text-[11px] text-[#617268] mt-0.5 truncate">
+                                        {food.brand ? `${food.brand} • ` : ''}
+                                        Basis: {food.base_quantity} {food.base_unit}
+                                        {food.serving_description
+                                          ? ` • Serving: ${food.serving_description}`
+                                          : ''}
+                                      </p>
+                                    </div>
+                                    <span className="rounded-full bg-[#FAF8F0] border border-[#176B38]/20 px-2.5 py-0.5 text-[10px] font-bold text-[#176B38] shrink-0">
+                                      {food.source_label}
+                                    </span>
+                                  </div>
+
+                                  <div className="mt-1.5 flex flex-wrap gap-3 text-xs text-[#4D5E54]">
+                                    <span className="font-bold text-[#176B38]">
+                                      {food.calories !== null
+                                        ? `${food.calories} kcal`
+                                        : 'Calories N/A'}
+                                    </span>
+                                    <span>P: {food.protein !== null ? `${food.protein}g` : 'N/A'}</span>
+                                    <span>
+                                      C: {food.carbohydrates !== null ? `${food.carbohydrates}g` : 'N/A'}
+                                    </span>
+                                    <span>F: {food.fat !== null ? `${food.fat}g` : 'N/A'}</span>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {!isDropdownOpen && searchQuery.trim().length < 2 && (
+                    <p className="text-[11px] text-[#617268]">
+                      Start typing any food name above — live suggestions from USDA FoodData Central &amp; OpenFoodFacts will appear automatically.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1096,7 +1338,11 @@ export default function FoodDiary() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setSelectedFood(null)}
+                      onClick={() => {
+                        setSelectedFood(null);
+                        setIsDropdownOpen(true);
+                        setTimeout(() => searchInputRef.current?.focus(), 0);
+                      }}
                       className="rounded-xl border border-[#176B38]/20 bg-white px-3 py-1.5 text-[11px] font-bold text-[#176B38] hover:bg-[#DDF5D9]/50 cursor-pointer"
                     >
                       Change Food
