@@ -63,17 +63,23 @@ class ReferenceNutritionSchema(BaseModel):
     serving_unit: Optional[str] = None
     piece_weight: Optional[float] = Field(None, gt=0)
     piece_unit: Optional[str] = None
+    density_g_per_ml: Optional[float] = Field(None, gt=0)
     serving_description: Optional[str] = None
+    source_food_id: Optional[str] = None
+    category: Optional[str] = None
     calories: Optional[float] = Field(None, ge=0)
     protein: Optional[float] = Field(None, ge=0)
     carbohydrates: Optional[float] = Field(None, ge=0)
     fat: Optional[float] = Field(None, ge=0)
+    fiber: Optional[float] = Field(None, ge=0)
+    sugar: Optional[float] = Field(None, ge=0)
+    saturated_fat: Optional[float] = Field(None, ge=0)
     micronutrients: Optional[Dict[str, Any]] = None
 
 
 class FoodDiaryCreate(BaseModel):
     food_name: str = Field(..., min_length=1, max_length=300)
-    food_source: Optional[str] = Field("manual", description="usda, openfoodfacts, or manual")
+    food_source: Optional[str] = Field("manual", description="ifct, usda, openfoodfacts, or manual")
     food_external_id: Optional[str] = Field(None, max_length=120)
     meal_type: Optional[str] = Field(None, description="Breakfast, Lunch, Snacks, Dinner")
     meal_category: Optional[str] = Field(None, description="Alias for meal_type")
@@ -85,6 +91,9 @@ class FoodDiaryCreate(BaseModel):
     carbohydrates: Optional[float] = Field(None, ge=0)
     fat: Optional[float] = Field(None, ge=0)
     fats: Optional[float] = Field(None, ge=0)
+    fiber: Optional[float] = Field(None, ge=0)
+    sugar: Optional[float] = Field(None, ge=0)
+    saturated_fat: Optional[float] = Field(None, ge=0)
     micronutrients: Optional[Dict[str, Any]] = None
     reference_nutrition: Optional[ReferenceNutritionSchema] = None
     consumed_at: Optional[str] = Field(None, description="YYYY-MM-DD consumption date")
@@ -118,8 +127,8 @@ class FoodDiaryCreate(BaseModel):
     @classmethod
     def check_food_source(cls, v: Optional[str]) -> str:
         clean = (v or "manual").strip().lower()
-        if clean not in ("usda", "openfoodfacts", "off", "manual"):
-            raise ValueError("food_source must be 'usda', 'openfoodfacts', or 'manual'.")
+        if clean not in ("usda", "openfoodfacts", "off", "ifct", "curated", "manual"):
+            raise ValueError("food_source must be 'ifct', 'usda', 'openfoodfacts', or 'manual'.")
         return "openfoodfacts" if clean == "off" else clean
 
     @model_validator(mode="after")
@@ -154,6 +163,9 @@ class FoodDiaryUpdate(BaseModel):
     carbohydrates: Optional[float] = Field(None, ge=0)
     fat: Optional[float] = Field(None, ge=0)
     fats: Optional[float] = Field(None, ge=0)
+    fiber: Optional[float] = Field(None, ge=0)
+    sugar: Optional[float] = Field(None, ge=0)
+    saturated_fat: Optional[float] = Field(None, ge=0)
     micronutrients: Optional[Dict[str, Any]] = None
     consumed_at: Optional[str] = None
     consumption_date: Optional[str] = None

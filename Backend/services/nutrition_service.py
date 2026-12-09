@@ -55,9 +55,18 @@ def _opt_float(val: Any) -> Optional[float]:
     if val is None or val == "":
         return None
     try:
-        return round(float(val), 1)
+        return round(float(val), 2)
     except (TypeError, ValueError):
         return None
+
+
+def _extract_micro_or_macro(row: Dict[str, Any], clean_micros: Dict[str, Any], key: str) -> Optional[float]:
+    if row.get(key) is not None:
+        return _opt_float(row.get(key))
+    item = clean_micros.get(key) if isinstance(clean_micros, dict) else None
+    if isinstance(item, dict):
+        return _opt_float(item.get("amount"))
+    return _opt_float(item)
 
 
 def _strip_internal_reference(micros: Any) -> tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
@@ -105,6 +114,9 @@ def _format_entry(row: Dict[str, Any]) -> Dict[str, Any]:
         "carbs": _opt_float(row.get("carbohydrates")),
         "fat": _opt_float(fats_raw),
         "fats": _opt_float(fats_raw),
+        "fiber": _extract_micro_or_macro(row, clean_micros, "fiber"),
+        "sugar": _extract_micro_or_macro(row, clean_micros, "sugar"),
+        "saturated_fat": _extract_micro_or_macro(row, clean_micros, "saturated_fat"),
         "micronutrients": clean_micros,
         "reference_nutrition": reference_nutrition,
         "consumed_at": str(row.get("consumed_at") or "")[:10],
@@ -215,6 +227,9 @@ class NutritionService:
                 "protein": summary["protein"],
                 "carbohydrates": summary["carbohydrates"],
                 "fat": summary["fat"],
+                "fiber": summary["fiber"],
+                "sugar": summary["sugar"],
+                "saturated_fat": summary["saturated_fat"],
                 "micronutrients": summary["micronutrients"],
                 "macros": summary["macros"],
             },
@@ -272,9 +287,26 @@ class NutritionService:
             carbohydrates = calc["carbohydrates"]
             fat = calc["fat"]
             micros_payload = dict(calc["micronutrients"])
+            for ext_macro in ("fiber", "sugar", "saturated_fat"):
+                m_val = calc.get(ext_macro)
+                micros_payload[ext_macro] = {
+                    "label": ext_macro.replace("_", " ").title(),
+                    "amount": m_val,
+                    "unit": "g",
+                    "available": m_val is not None,
+                }
             micros_payload["_reference"] = reference
         elif (entry_data.get("food_source") or "manual") == "manual":
             # Build proportional reference from initial manual entry so future quantity edits scale accurately
+            for ext_macro in ("fiber", "sugar", "saturated_fat"):
+                if entry_data.get(ext_macro) is not None:
+                    micros_payload[ext_macro] = {
+                        "label": ext_macro.replace("_", " ").title(),
+                        "amount": float(entry_data[ext_macro]),
+                        "unit": "g",
+                        "available": True,
+                    }
+            ref_micros_copy = {k: v for k, v in micros_payload.items() if k != "_reference"}
             base_ref = {
                 "base_quantity": portion_qty,
                 "base_unit": unit,
@@ -286,7 +318,10 @@ class NutritionService:
                 "protein": protein,
                 "carbohydrates": carbohydrates,
                 "fat": fat,
-                "micronutrients": micros_payload,
+                "fiber": entry_data.get("fiber"),
+                "sugar": entry_data.get("sugar"),
+                "saturated_fat": entry_data.get("saturated_fat"),
+                "micronutrients": ref_micros_copy,
             }
             micros_payload["_reference"] = base_ref
 
@@ -445,6 +480,14 @@ class NutritionService:
             update_payload["carbohydrates"] = calc["carbohydrates"]
             update_payload["fats"] = calc["fat"]
             micros = dict(calc["micronutrients"])
+            for ext_macro in ("fiber", "sugar", "saturated_fat"):
+                m_val = calc.get(ext_macro)
+                micros[ext_macro] = {
+                    "label": ext_macro.replace("_", " ").title(),
+                    "amount": m_val,
+                    "unit": "g",
+                    "available": m_val is not None,
+                }
             micros["_reference"] = ref
             update_payload["micronutrients"] = micros
         else:

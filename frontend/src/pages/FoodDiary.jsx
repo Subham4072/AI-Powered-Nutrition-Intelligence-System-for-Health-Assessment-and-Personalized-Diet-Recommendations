@@ -47,6 +47,7 @@ const MEAL_ICONS = {
 };
 
 const SOURCE_LABELS = {
+  ifct: 'IFCT / NIN',
   usda: 'USDA',
   openfoodfacts: 'OpenFoodFacts',
   manual: 'Manual',
@@ -458,11 +459,17 @@ export default function FoodDiary() {
         serving_unit: selectedFood.serving_unit,
         piece_weight: selectedFood.piece_weight,
         piece_unit: selectedFood.piece_unit,
+        density_g_per_ml: selectedFood.density_g_per_ml || null,
         serving_description: selectedFood.serving_description,
+        source_food_id: selectedFood.source_food_id || selectedFood.external_id || null,
+        category: selectedFood.category || null,
         calories: selectedFood.calories,
         protein: selectedFood.protein,
         carbohydrates: selectedFood.carbohydrates,
         fat: selectedFood.fat,
+        fiber: selectedFood.fiber ?? null,
+        sugar: selectedFood.sugar ?? null,
+        saturated_fat: selectedFood.saturated_fat ?? null,
         micronutrients: selectedFood.micronutrients,
       },
     };
@@ -670,9 +677,13 @@ export default function FoodDiary() {
   const allowedEditUnits = useMemo(() => {
     const ref = editingEntry?.reference_nutrition;
     if (!ref) return ['g', 'ml', 'serving', 'piece'];
-    const units = [ref.base_unit || 'g'];
-    if (ref.serving_size && ref.serving_unit === ref.base_unit) units.push('serving');
-    if (ref.piece_weight && ref.piece_unit === ref.base_unit) units.push('piece');
+    const baseU = ref.base_unit || 'g';
+    const units = [baseU];
+    if (ref.density_g_per_ml && (baseU === 'g' || baseU === 'ml')) {
+      units.push(baseU === 'g' ? 'ml' : 'g');
+    }
+    if (ref.serving_size && (ref.serving_unit === baseU || ref.density_g_per_ml)) units.push('serving');
+    if (ref.piece_weight && ref.piece_unit === baseU) units.push('piece');
     return Array.from(new Set(units));
   }, [editingEntry]);
 
@@ -835,6 +846,51 @@ export default function FoodDiary() {
                 height="h-2"
                 className="mt-4"
               />
+            </div>
+          );
+        })}
+      </section>
+
+      {/* Additional Daily Macro Metrics: Fiber, Sugar, Saturated Fat */}
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {[
+          { key: 'fiber', label: 'Dietary Fiber', unit: 'g' },
+          { key: 'sugar', label: 'Total Sugar', unit: 'g' },
+          { key: 'saturated_fat', label: 'Saturated Fat', unit: 'g' },
+        ].map((ext) => {
+          const meta = summary?.macros?.[ext.key];
+          const val = meta?.total;
+          const st = meta?.status || 'empty';
+          return (
+            <div
+              key={ext.key}
+              className="card-floating rounded-2xl px-4 py-3.5 border border-[#176B38]/10 flex items-center justify-between gap-3"
+            >
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#617268]">
+                  {ext.label}
+                </p>
+                <p className="mt-0.5 text-base font-extrabold text-[#202B25] font-display">
+                  {val !== null && val !== undefined ? `${val} ${ext.unit}` : 'Unavailable'}
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                  st === 'complete'
+                    ? 'bg-[#DDF5D9] text-[#176B38]'
+                    : st === 'partial'
+                    ? 'bg-amber-50 text-amber-700'
+                    : 'bg-slate-100 text-slate-500'
+                }`}
+              >
+                {st === 'complete'
+                  ? 'Complete'
+                  : st === 'partial'
+                  ? `Partial (${meta.available_entries}/${summary.total_entries})`
+                  : st === 'unavailable'
+                  ? 'Unavailable'
+                  : 'No entries'}
+              </span>
             </div>
           );
         })}
@@ -1192,6 +1248,7 @@ export default function FoodDiary() {
                       aria-label="Filter food database source"
                     >
                       <option value="all">All Databases</option>
+                      <option value="ifct">Indian &amp; Curated (IFCT)</option>
                       <option value="usda">USDA Only</option>
                       <option value="openfoodfacts">OpenFoodFacts Only</option>
                     </select>
@@ -1431,6 +1488,28 @@ export default function FoodDiary() {
                           <span className="text-[#617268] block text-[10px]">Fat</span>
                           <strong className="text-[#202B25] text-sm">
                             {formatMacroCell(selectedPreview.result.fat, 'g')}
+                          </strong>
+                        </div>
+                      </div>
+
+                      {/* Fiber, Sugar & Saturated Fat Preview */}
+                      <div className="grid grid-cols-3 gap-2 text-xs">
+                        <div className="rounded-xl bg-[#FAF8F0]/70 px-3 py-1.5">
+                          <span className="text-[#617268] block text-[10px]">Dietary Fiber</span>
+                          <strong className="text-[#202B25]">
+                            {formatMacroCell(selectedPreview.result.fiber, 'g')}
+                          </strong>
+                        </div>
+                        <div className="rounded-xl bg-[#FAF8F0]/70 px-3 py-1.5">
+                          <span className="text-[#617268] block text-[10px]">Total Sugar</span>
+                          <strong className="text-[#202B25]">
+                            {formatMacroCell(selectedPreview.result.sugar, 'g')}
+                          </strong>
+                        </div>
+                        <div className="rounded-xl bg-[#FAF8F0]/70 px-3 py-1.5">
+                          <span className="text-[#617268] block text-[10px]">Saturated Fat</span>
+                          <strong className="text-[#202B25]">
+                            {formatMacroCell(selectedPreview.result.saturated_fat, 'g')}
                           </strong>
                         </div>
                       </div>

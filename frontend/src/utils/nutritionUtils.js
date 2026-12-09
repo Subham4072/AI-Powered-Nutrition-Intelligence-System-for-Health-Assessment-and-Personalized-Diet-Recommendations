@@ -1,23 +1,33 @@
 /**
  * Client-side portion & nutrient scaling utility mirroring Backend `utils/nutrition_calc.py`.
- * Never treats unavailable (`null`/`undefined`) nutrients as confirmed zero.
+ * Supports 7 macronutrients (Energy, Protein, Carbs, Fat, Fiber, Sugar, Saturated Fat)
+ * and 18 micronutrients without fabricating unavailable (`null`) nutrients.
  */
 
 export const SUPPORTED_UNITS = ['g', 'ml', 'serving', 'piece'];
 
 export const TRACKED_MICRONUTRIENTS = [
+  { key: 'calcium', label: 'Calcium', unit: 'mg' },
+  { key: 'iron', label: 'Iron', unit: 'mg' },
+  { key: 'magnesium', label: 'Magnesium', unit: 'mg' },
+  { key: 'potassium', label: 'Potassium', unit: 'mg' },
+  { key: 'sodium', label: 'Sodium', unit: 'mg' },
+  { key: 'zinc', label: 'Zinc', unit: 'mg' },
+  { key: 'phosphorus', label: 'Phosphorus', unit: 'mg' },
   { key: 'vitamin_a', label: 'Vitamin A', unit: 'mcg' },
+  { key: 'vitamin_b1', label: 'Vitamin B1 (Thiamine)', unit: 'mg' },
+  { key: 'vitamin_b2', label: 'Vitamin B2 (Riboflavin)', unit: 'mg' },
+  { key: 'vitamin_b3', label: 'Vitamin B3 (Niacin)', unit: 'mg' },
+  { key: 'vitamin_b6', label: 'Vitamin B6', unit: 'mg' },
+  { key: 'vitamin_b12', label: 'Vitamin B12', unit: 'mcg' },
   { key: 'vitamin_c', label: 'Vitamin C', unit: 'mg' },
   { key: 'vitamin_d', label: 'Vitamin D', unit: 'mcg' },
-  { key: 'vitamin_b12', label: 'Vitamin B12', unit: 'mcg' },
-  { key: 'iron', label: 'Iron', unit: 'mg' },
-  { key: 'calcium', label: 'Calcium', unit: 'mg' },
-  { key: 'potassium', label: 'Potassium', unit: 'mg' },
-  { key: 'fiber', label: 'Dietary Fiber', unit: 'g' },
-  { key: 'sodium', label: 'Sodium', unit: 'mg' },
+  { key: 'vitamin_e', label: 'Vitamin E', unit: 'mg' },
+  { key: 'vitamin_k', label: 'Vitamin K', unit: 'mcg' },
+  { key: 'folate', label: 'Folate', unit: 'mcg' },
 ];
 
-function roundNutrient(value, decimals = 1) {
+function roundNutrient(value, decimals = 2) {
   const factor = Math.pow(10, decimals);
   const r = Math.round(Number(value) * factor) / factor;
   return Object.is(r, -0) ? 0 : r;
@@ -31,13 +41,15 @@ function toOptNumber(val) {
 
 export function computeScaleFactor(reference, consumedQuantity, consumedUnit) {
   const qty = Number(consumedQuantity);
-  if (!Number.isFinite(qty) || qty <= 0) {
-    throw new Error('Quantity must be greater than zero.');
+  if (!Number.isFinite(qty) || qty < 0) {
+    throw new Error('Quantity must be a valid non-negative number.');
   }
+  if (qty === 0) return 0;
 
   const baseQty = Number(reference?.base_quantity || 100);
   const baseUnit = String(reference?.base_unit || 'g').toLowerCase();
   const unit = String(consumedUnit || '').toLowerCase();
+  const density = toOptNumber(reference?.density_g_per_ml);
 
   if (!SUPPORTED_UNITS.includes(unit)) {
     throw new Error(`Unsupported unit "${consumedUnit}".`);
@@ -53,10 +65,16 @@ export function computeScaleFactor(reference, consumedQuantity, consumedUnit) {
     if (servingSize && servingUnit === baseUnit) {
       return (qty * servingSize) / baseQty;
     }
+    if (servingSize && servingUnit === 'ml' && baseUnit === 'g' && density && density > 0) {
+      return (qty * servingSize * density) / baseQty;
+    }
+    if (servingSize && servingUnit === 'g' && baseUnit === 'ml' && density && density > 0) {
+      return (qty * (servingSize / density)) / baseQty;
+    }
     if (baseUnit === 'serving') {
       return qty / baseQty;
     }
-    throw new Error('Standard serving weight is unavailable for this food.');
+    throw new Error('Standard serving weight in compatible units is unavailable for this food.');
   }
 
   if (unit === 'piece') {
@@ -68,15 +86,25 @@ export function computeScaleFactor(reference, consumedQuantity, consumedUnit) {
     throw new Error('Per-piece weight is unavailable for this food.');
   }
 
-  if (unit === 'g' && baseUnit === 'serving' && reference?.serving_size && String(reference?.serving_unit || '').toLowerCase() === 'g') {
-    return qty / Number(reference.serving_size);
+  if (unit === 'g') {
+    if (baseUnit === 'ml' && density && density > 0) {
+      return (qty / density) / baseQty;
+    }
+    if (baseUnit === 'serving' && reference?.serving_size && String(reference?.serving_unit || '').toLowerCase() === 'g') {
+      return qty / Number(reference.serving_size);
+    }
   }
 
-  if (unit === 'ml' && baseUnit === 'serving' && reference?.serving_size && String(reference?.serving_unit || '').toLowerCase() === 'ml') {
-    return qty / Number(reference.serving_size);
+  if (unit === 'ml') {
+    if (baseUnit === 'g' && density && density > 0) {
+      return (qty * density) / baseQty;
+    }
+    if (baseUnit === 'serving' && reference?.serving_size && String(reference?.serving_unit || '').toLowerCase() === 'ml') {
+      return qty / Number(reference.serving_size);
+    }
   }
 
-  throw new Error(`Unit "${unit}" is incompatible with this food's ${baseUnit} basis.`);
+  throw new Error(`Unit "${unit}" is incompatible with this food's ${baseUnit} basis without density data.`);
 }
 
 export function calculatePortionNutrients(reference, consumedQuantity, consumedUnit) {
@@ -84,12 +112,18 @@ export function calculatePortionNutrients(reference, consumedQuantity, consumedU
 
   const scaleMacro = (raw) => {
     const num = toOptNumber(raw);
-    return num === null ? null : roundNutrient(num * factor, 1);
+    return num === null ? null : roundNutrient(num * factor, 2);
   };
 
   const refMicros = reference?.micronutrients || {};
-  const scaledMicros = {};
+  const fiberRaw =
+    reference?.fiber !== undefined && reference?.fiber !== null
+      ? reference.fiber
+      : refMicros?.fiber && typeof refMicros.fiber === 'object'
+      ? refMicros.fiber.amount
+      : refMicros?.fiber;
 
+  const scaledMicros = {};
   TRACKED_MICRONUTRIENTS.forEach(({ key, label, unit }) => {
     const item = refMicros[key];
     const amt = item && typeof item === 'object' ? toOptNumber(item.amount) : toOptNumber(item);
@@ -97,10 +131,9 @@ export function calculatePortionNutrients(reference, consumedQuantity, consumedU
     const itemLabel = (item && typeof item === 'object' && item.label) || label;
 
     if (amt !== null) {
-      const dec = itemUnit === 'mcg' ? 2 : 1;
       scaledMicros[key] = {
         label: itemLabel,
-        amount: roundNutrient(amt * factor, dec),
+        amount: roundNutrient(amt * factor, 3),
         unit: itemUnit,
         available: true,
       };
@@ -115,12 +148,14 @@ export function calculatePortionNutrients(reference, consumedQuantity, consumedU
   });
 
   return {
-    scaleFactor: roundNutrient(factor, 4),
+    scaleFactor: roundNutrient(factor, 6),
     calories: scaleMacro(reference?.calories),
     protein: scaleMacro(reference?.protein),
     carbohydrates: scaleMacro(reference?.carbohydrates),
     fat: scaleMacro(reference?.fat),
+    fiber: scaleMacro(fiberRaw),
+    sugar: scaleMacro(reference?.sugar),
+    saturated_fat: scaleMacro(reference?.saturated_fat),
     micronutrients: scaledMicros,
   };
 }
-

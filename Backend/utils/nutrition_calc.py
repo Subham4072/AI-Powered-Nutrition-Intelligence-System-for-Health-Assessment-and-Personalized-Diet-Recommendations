@@ -1,34 +1,58 @@
 """
 Shared Portion, Unit Conversion, and Nutritional Summary Calculation Utility.
 
-Used consistently across:
-- External food lookup & preview scaling
-- Food diary entry creation and quantity editing
-- Daily Food Diary totals
-- Dashboard nutritional summaries
+Supports:
+- Macronutrients: Energy (kcal), Protein (g), Total Carbohydrates (g), Total Fat (g),
+  Dietary Fiber (g), Total Sugar (g), Saturated Fat (g).
+- Micronutrients (18): Calcium, Iron, Magnesium, Potassium, Sodium, Zinc, Phosphorus,
+  Vitamin A, Vitamin B1 (Thiamine), Vitamin B2 (Riboflavin), Vitamin B3 (Niacin),
+  Vitamin B6, Vitamin B12, Vitamin C, Vitamin D, Vitamin E, Vitamin K, Folate.
 
-Never fabricates zero for missing/unavailable micronutrients (`None`).
-Tracks complete vs. partial availability and validates unit compatibility.
+Rules:
+- Avoids intermediate rounding; preserves exact unrounded intermediate math during scaling
+  and daily aggregation, rounding only for storage/display precision (`round(..., 2)` or `3`).
+- Distinguishes explicit `0.0` nutrients from unavailable (`None`) nutrients.
+- Never silently treats millilitres (`ml`) as grams (`g`) unless the food record specifies an
+  explicit `density_g_per_ml`.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
 
 SUPPORTED_UNITS = ("g", "ml", "serving", "piece")
 
+MACRO_SPECS: List[Tuple[str, str, str]] = [
+    ("calories", "Calories", "kcal"),
+    ("protein", "Protein", "g"),
+    ("carbohydrates", "Total Carbohydrates", "g"),
+    ("fat", "Total Fat", "g"),
+    ("fiber", "Dietary Fiber", "g"),
+    ("sugar", "Total Sugar", "g"),
+    ("saturated_fat", "Saturated Fat", "g"),
+]
+
 TRACKED_MICRONUTRIENTS: List[Tuple[str, str, str]] = [
+    ("calcium", "Calcium", "mg"),
+    ("iron", "Iron", "mg"),
+    ("magnesium", "Magnesium", "mg"),
+    ("potassium", "Potassium", "mg"),
+    ("sodium", "Sodium", "mg"),
+    ("zinc", "Zinc", "mg"),
+    ("phosphorus", "Phosphorus", "mg"),
     ("vitamin_a", "Vitamin A", "mcg"),
+    ("vitamin_b1", "Vitamin B1 (Thiamine)", "mg"),
+    ("vitamin_b2", "Vitamin B2 (Riboflavin)", "mg"),
+    ("vitamin_b3", "Vitamin B3 (Niacin)", "mg"),
+    ("vitamin_b6", "Vitamin B6", "mg"),
+    ("vitamin_b12", "Vitamin B12", "mcg"),
     ("vitamin_c", "Vitamin C", "mg"),
     ("vitamin_d", "Vitamin D", "mcg"),
-    ("vitamin_b12", "Vitamin B12", "mcg"),
-    ("iron", "Iron", "mg"),
-    ("calcium", "Calcium", "mg"),
-    ("potassium", "Potassium", "mg"),
-    ("fiber", "Dietary Fiber", "g"),
-    ("sodium", "Sodium", "mg"),
+    ("vitamin_e", "Vitamin E", "mg"),
+    ("vitamin_k", "Vitamin K", "mcg"),
+    ("folate", "Folate", "mcg"),
 ]
 
 
-def _round_nutrient(value: float, decimals: int = 1) -> float:
+def _round_display(value: float, decimals: int = 2) -> float:
     rounded = round(float(value), decimals)
     return 0.0 if rounded == -0.0 else rounded
 
@@ -43,6 +67,11 @@ def _to_optional_float(val: Any) -> Optional[float]:
         return None
 
 
+def _norm_unit_token(u: str) -> str:
+    clean = (u or "").strip().lower().replace("µ", "u").replace("μ", "u")
+    return "mcg" if clean in ("ug", "mcg") else clean
+
+
 def compute_scale_factor(
     consumed_quantity: float,
     consumed_unit: str,
@@ -52,17 +81,22 @@ def compute_scale_factor(
     serving_unit: Optional[str] = None,
     piece_weight: Optional[float] = None,
     piece_unit: Optional[str] = None,
+    density_g_per_ml: Optional[float] = None,
 ) -> float:
     """
     Convert consumed quantity/unit into a multiplier against the food's reference basis.
-    Raises ValueError on incompatible unit conversions (e.g., ml on gram-only solid foods).
+    - Returns `0.0` cleanly when `consumed_quantity == 0`.
+    - Uses `density_g_per_ml` ONLY when explicitly provided; otherwise rejects `ml <-> g`.
     """
-    if consumed_quantity is None or float(consumed_quantity) <= 0:
-        raise ValueError("Consumed quantity must be greater than zero.")
+    if consumed_quantity is None or float(consumed_quantity) < 0:
+        raise ValueError("Consumed quantity must be non-negative.")
     if base_quantity is None or float(base_quantity) <= 0:
         raise ValueError("Food reference base quantity must be positive.")
 
     qty = float(consumed_quantity)
+    if qty == 0.0:
+        return 0.0
+
     unit = (consumed_unit or "").strip().lower()
     b_qty = float(base_quantity)
     b_unit = (base_unit or "g").strip().lower()
@@ -73,14 +107,21 @@ def compute_scale_factor(
     if unit == b_unit:
         return qty / b_qty
 
+    density = _to_optional_float(density_g_per_ml)
+
     if unit == "serving":
         if serving_size and float(serving_size) > 0:
             s_unit = (serving_unit or b_unit).strip().lower()
+            s_qty = float(serving_size)
             if s_unit == b_unit:
-                return (qty * float(serving_size)) / b_qty
+                return (qty * s_qty) / b_qty
+            if s_unit == "ml" and b_unit == "g" and density and density > 0:
+                return (qty * s_qty * density) / b_qty
+            if s_unit == "g" and b_unit == "ml" and density and density > 0:
+                return (qty * (s_qty / density)) / b_qty
         if b_unit == "serving":
             return qty / b_qty
-        raise ValueError("Standard serving size in reference units is unavailable for this food.")
+        raise ValueError("Standard serving size in compatible units is unavailable for this food.")
 
     if unit == "piece":
         if piece_weight and float(piece_weight) > 0:
@@ -90,14 +131,18 @@ def compute_scale_factor(
         raise ValueError("Per-piece weight information is not available for this food item.")
 
     if unit == "g":
+        if b_unit == "ml" and density and density > 0:
+            return (qty / density) / b_qty
         if b_unit == "serving" and serving_size and float(serving_size) > 0 and (serving_unit or "").lower() == "g":
             return qty / float(serving_size)
-        raise ValueError("Gram-based calculation is not supported when the food basis is in millilitres without weight data.")
+        raise ValueError("Gram-based calculation is not supported when the food basis is in millilitres without density data.")
 
     if unit == "ml":
+        if b_unit == "g" and density and density > 0:
+            return (qty * density) / b_qty
         if b_unit == "serving" and serving_size and float(serving_size) > 0 and (serving_unit or "").lower() == "ml":
             return qty / float(serving_size)
-        raise ValueError("Millilitre calculation is only available for liquid foods with a millilitre nutrition basis.")
+        raise ValueError("Millilitre calculation is only available for liquid foods with a millilitre basis or verified density.")
 
     raise ValueError(f"Cannot convert '{unit}' to reference basis '{b_unit}'.")
 
@@ -108,8 +153,9 @@ def calculate_nutrients_for_portion(
     consumed_unit: str,
 ) -> Dict[str, Any]:
     """
-    Scale macronutrients and micronutrients proportionally from a food's reference basis.
-    Preserves `None` (unavailable) instead of fabricating 0.
+    Scale all macronutrients and 18 micronutrients proportionally from a food's reference basis:
+        Calculated Nutrient = (Reference Nutrient per base_quantity * Consumed Effective Quantity) / base_quantity
+    Uses exact unrounded intermediate math and preserves `None` for unavailable nutrients.
     """
     factor = compute_scale_factor(
         consumed_quantity=consumed_quantity,
@@ -120,20 +166,33 @@ def calculate_nutrients_for_portion(
         serving_unit=reference.get("serving_unit"),
         piece_weight=reference.get("piece_weight"),
         piece_unit=reference.get("piece_unit"),
+        density_g_per_ml=reference.get("density_g_per_ml"),
     )
 
     def scale_macro(val: Any) -> Optional[float]:
         num = _to_optional_float(val)
-        return _round_nutrient(num * factor, 1) if num is not None else None
+        if num is None:
+            return None
+        # Keep 2 decimals so e.g. 2.7 * 1.5 = 4.05 and 0.3 * 1.5 = 0.45 stay exact
+        return _round_display(num * factor, 2)
 
     calories = scale_macro(reference.get("calories"))
     protein = scale_macro(reference.get("protein"))
     carbohydrates = scale_macro(reference.get("carbohydrates"))
-    fat = scale_macro(reference.get("fat"))
+    fat = scale_macro(reference.get("fat") if reference.get("fat") is not None else reference.get("fats"))
 
     ref_micros = reference.get("micronutrients") or {}
-    scaled_micros: Dict[str, Any] = {}
+    # Fiber can sit top-level on `reference` or inside `reference["micronutrients"]["fiber"]`
+    fiber_raw = reference.get("fiber")
+    if fiber_raw is None and isinstance(ref_micros.get("fiber"), (int, float, dict)):
+        f_obj = ref_micros.get("fiber")
+        fiber_raw = f_obj.get("amount") if isinstance(f_obj, dict) else f_obj
 
+    fiber = scale_macro(fiber_raw)
+    sugar = scale_macro(reference.get("sugar"))
+    saturated_fat = scale_macro(reference.get("saturated_fat"))
+
+    scaled_micros: Dict[str, Any] = {}
     for key, default_label, default_unit in TRACKED_MICRONUTRIENTS:
         raw_entry = ref_micros.get(key)
         if isinstance(raw_entry, dict):
@@ -146,10 +205,9 @@ def calculate_nutrients_for_portion(
             label = default_label
 
         if amt is not None:
-            decimals = 2 if unit == "mcg" else 1
             scaled_micros[key] = {
                 "label": label,
-                "amount": _round_nutrient(amt * factor, decimals),
+                "amount": _round_display(amt * factor, 3),
                 "unit": unit,
                 "available": True,
             }
@@ -162,23 +220,42 @@ def calculate_nutrients_for_portion(
             }
 
     return {
-        "scale_factor": round(factor, 4),
+        "scale_factor": _round_display(factor, 6),
         "calories": calories,
         "protein": protein,
         "carbohydrates": carbohydrates,
         "fat": fat,
+        "fiber": fiber,
+        "sugar": sugar,
+        "saturated_fat": saturated_fat,
         "micronutrients": scaled_micros,
     }
+
+
+def _extract_entry_macro(entry: Dict[str, Any], key: str) -> Optional[float]:
+    if key == "fat":
+        raw = entry.get("fat") if entry.get("fat") is not None else entry.get("fats")
+        return _to_optional_float(raw)
+    if key in ("calories", "protein", "carbohydrates"):
+        return _to_optional_float(entry.get(key))
+    # Extended macros (fiber, sugar, saturated_fat) may be top-level OR inside micronutrients JSONB
+    if entry.get(key) is not None:
+        return _to_optional_float(entry.get(key))
+    micros = entry.get("micronutrients") or {}
+    if isinstance(micros, dict) and key in micros:
+        item = micros[key]
+        if isinstance(item, dict):
+            return _to_optional_float(item.get("amount"))
+        return _to_optional_float(item)
+    return None
 
 
 def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, Any]:
     """
     Aggregate daily macronutrient and micronutrient totals from food diary entries.
-    Distinguishes complete totals, partial totals (some entries missing nutrient),
-    and unavailable nutrients without treating missing values as confirmed zero.
+    Sums exact values without premature rounding and preserves `empty`/`complete`/`partial`/`unavailable`.
     """
     total_entries = len(entries)
-    macro_keys = ("calories", "protein", "carbohydrates", "fat")
 
     if total_entries == 0:
         return {
@@ -187,15 +264,19 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
             "protein": 0.0,
             "carbohydrates": 0.0,
             "fat": 0.0,
+            "fiber": 0.0,
+            "sugar": 0.0,
+            "saturated_fat": 0.0,
             "macros": {
                 k: {
-                    "total": 0.0,
-                    "unit": "kcal" if k == "calories" else "g",
+                    "label": label,
+                    "total": 0.0 if k in ("calories", "protein", "carbohydrates", "fat") else None,
+                    "unit": unit,
                     "available_entries": 0,
                     "missing_entries": 0,
                     "status": "empty",
                 }
-                for k in macro_keys
+                for k, label, unit in MACRO_SPECS
             },
             "micronutrients": {
                 key: {
@@ -214,16 +295,12 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
     macros_detail: Dict[str, Any] = {}
     simple_macros: Dict[str, Optional[float]] = {}
 
-    for key in macro_keys:
-        unit = "kcal" if key == "calories" else "g"
+    for key, label, unit in MACRO_SPECS:
         running = 0.0
         avail = 0
         missing = 0
         for entry in entries:
-            raw = entry.get(key)
-            if raw is None and key == "fat":
-                raw = entry.get("fats")
-            val = _to_optional_float(raw)
+            val = _extract_entry_macro(entry, key)
             if val is None:
                 missing += 1
             else:
@@ -234,14 +311,15 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
             total_val = None
             st = "unavailable"
         elif missing == 0:
-            total_val = _round_nutrient(running, 1)
+            total_val = _round_display(running, 2)
             st = "complete"
         else:
-            total_val = _round_nutrient(running, 1)
+            total_val = _round_display(running, 2)
             st = "partial"
 
         simple_macros[key] = total_val if total_val is not None else 0.0
         macros_detail[key] = {
+            "label": label,
             "total": total_val,
             "unit": unit,
             "available_entries": avail,
@@ -258,7 +336,6 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
 
         for entry in entries:
             entry_micros = entry.get("micronutrients") or {}
-            # Skip internal _reference block if stored inside JSONB
             item = entry_micros.get(key) if isinstance(entry_micros, dict) else None
             if isinstance(item, dict):
                 val = _to_optional_float(item.get("amount"))
@@ -269,7 +346,7 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
 
             if val is None:
                 missing += 1
-            elif item_unit.lower() != expected_unit.lower():
+            elif _norm_unit_token(item_unit) != _norm_unit_token(expected_unit):
                 incompatible += 1
                 missing += 1
             else:
@@ -280,10 +357,10 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
             total_val = None
             st = "unavailable"
         elif missing == 0:
-            total_val = _round_nutrient(running, 2 if expected_unit == "mcg" else 1)
+            total_val = _round_display(running, 2)
             st = "complete"
         else:
-            total_val = _round_nutrient(running, 2 if expected_unit == "mcg" else 1)
+            total_val = _round_display(running, 2)
             st = "partial"
 
         micros_detail[key] = {
@@ -303,7 +380,9 @@ def compute_daily_nutrition_summary(entries: List[Dict[str, Any]]) -> Dict[str, 
         "protein": simple_macros["protein"],
         "carbohydrates": simple_macros["carbohydrates"],
         "fat": simple_macros["fat"],
+        "fiber": macros_detail["fiber"]["total"],
+        "sugar": macros_detail["sugar"]["total"],
+        "saturated_fat": macros_detail["saturated_fat"]["total"],
         "macros": macros_detail,
         "micronutrients": micros_detail,
     }
-

@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from fastapi import HTTPException, status
 
+from data.food_composition_db import search_curated_foods, get_curated_food_by_id
 from utils.nutrition_calc import TRACKED_MICRONUTRIENTS
 
 logger = logging.getLogger("vitanex.foods")
@@ -27,28 +28,46 @@ HTTP_HEADERS = {"User-Agent": "VitanexAI/2.0 (support@vitanex.local)"}
 
 # USDA Nutrient Numbers -> internal micronutrient keys + expected unit
 USDA_MICRO_MAP: Dict[str, Tuple[str, str]] = {
+    "301": ("calcium", "mg"),        # Calcium, Ca (mg)
+    "303": ("iron", "mg"),           # Iron, Fe (mg)
+    "304": ("magnesium", "mg"),      # Magnesium, Mg (mg)
+    "306": ("potassium", "mg"),      # Potassium, K (mg)
+    "307": ("sodium", "mg"),         # Sodium, Na (mg)
+    "309": ("zinc", "mg"),           # Zinc, Zn (mg)
+    "305": ("phosphorus", "mg"),     # Phosphorus, P (mg)
     "320": ("vitamin_a", "mcg"),     # Vitamin A, RAE (ug)
+    "404": ("vitamin_b1", "mg"),     # Thiamin / Vitamin B1 (mg)
+    "405": ("vitamin_b2", "mg"),     # Riboflavin / Vitamin B2 (mg)
+    "406": ("vitamin_b3", "mg"),     # Niacin / Vitamin B3 (mg)
+    "415": ("vitamin_b6", "mg"),     # Vitamin B-6 (mg)
+    "418": ("vitamin_b12", "mcg"),   # Vitamin B-12 (ug)
     "401": ("vitamin_c", "mg"),      # Vitamin C (mg)
     "328": ("vitamin_d", "mcg"),     # Vitamin D (D2 + D3) (ug)
-    "418": ("vitamin_b12", "mcg"),   # Vitamin B-12 (ug)
-    "303": ("iron", "mg"),           # Iron, Fe (mg)
-    "301": ("calcium", "mg"),        # Calcium, Ca (mg)
-    "306": ("potassium", "mg"),      # Potassium, K (mg)
-    "291": ("fiber", "g"),           # Fiber, total dietary (g)
-    "307": ("sodium", "mg"),         # Sodium, Na (mg)
+    "323": ("vitamin_e", "mg"),      # Vitamin E (mg)
+    "430": ("vitamin_k", "mcg"),     # Vitamin K (ug)
+    "417": ("folate", "mcg"),        # Folate, total (ug)
 }
 
 # OpenFoodFacts _100g keys are standardized in grams (g) except energy
 OFF_MICRO_G_TO_UNIT: Dict[str, Tuple[str, str, float]] = {
+    "calcium": ("calcium", "mg", 1_000.0),
+    "iron": ("iron", "mg", 1_000.0),
+    "magnesium": ("magnesium", "mg", 1_000.0),
+    "potassium": ("potassium", "mg", 1_000.0),
+    "sodium": ("sodium", "mg", 1_000.0),
+    "zinc": ("zinc", "mg", 1_000.0),
+    "phosphorus": ("phosphorus", "mg", 1_000.0),
     "vitamin-a": ("vitamin_a", "mcg", 1_000_000.0),
+    "vitamin-b1": ("vitamin_b1", "mg", 1_000.0),
+    "vitamin-b2": ("vitamin_b2", "mg", 1_000.0),
+    "vitamin-pp": ("vitamin_b3", "mg", 1_000.0),
+    "vitamin-b6": ("vitamin_b6", "mg", 1_000.0),
+    "vitamin-b12": ("vitamin_b12", "mcg", 1_000_000.0),
     "vitamin-c": ("vitamin_c", "mg", 1_000.0),
     "vitamin-d": ("vitamin_d", "mcg", 1_000_000.0),
-    "vitamin-b12": ("vitamin_b12", "mcg", 1_000_000.0),
-    "iron": ("iron", "mg", 1_000.0),
-    "calcium": ("calcium", "mg", 1_000.0),
-    "potassium": ("potassium", "mg", 1_000.0),
-    "fiber": ("fiber", "g", 1.0),
-    "sodium": ("sodium", "mg", 1_000.0),
+    "vitamin-e": ("vitamin_e", "mg", 1_000.0),
+    "vitamin-k": ("vitamin_k", "mcg", 1_000_000.0),
+    "vitamin-b9": ("folate", "mcg", 1_000_000.0),
 }
 
 PIECE_MODIFIERS = ("piece", "egg", "slice", "apple", "banana", "orange", "patty", "fillet", "unit", "each", "bar", "cookie", "biscuit")
@@ -164,6 +183,9 @@ def normalize_usda_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     protein: Optional[float] = None
     carbohydrates: Optional[float] = None
     fat: Optional[float] = None
+    fiber: Optional[float] = None
+    sugar: Optional[float] = None
+    saturated_fat: Optional[float] = None
     micros = _empty_micros()
 
     for fn in raw.get("foodNutrients") or []:
@@ -176,21 +198,26 @@ def normalize_usda_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
         if num in ("208", "957", "958") and unit_name == "kcal":
             if calories is None or num == "208":
-                calories = round(val, 1)
+                calories = round(val, 4)
         elif num == "203" and unit_name == "g":
-            protein = round(val, 1)
+            protein = round(val, 4)
         elif num == "205" and unit_name == "g":
-            carbohydrates = round(val, 1)
+            carbohydrates = round(val, 4)
         elif num == "204" and unit_name == "g":
-            fat = round(val, 1)
+            fat = round(val, 4)
+        elif num == "291" and unit_name == "g":
+            fiber = round(val, 4)
+        elif num == "269" and unit_name == "g":
+            sugar = round(val, 4)
+        elif num == "606" and unit_name == "g":
+            saturated_fat = round(val, 4)
         elif num in USDA_MICRO_MAP:
             m_key, expected_unit = USDA_MICRO_MAP[num]
             normalized_unit = "mcg" if unit_name in ("ug", "µg", "mcg") else unit_name
             if normalized_unit == expected_unit:
-                decimals = 2 if expected_unit == "mcg" else 1
                 micros[m_key] = {
                     "label": micros[m_key]["label"],
-                    "amount": round(val, decimals),
+                    "amount": round(val, 4),
                     "unit": expected_unit,
                     "available": True,
                 }
@@ -213,11 +240,18 @@ def normalize_usda_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         piece_weight=piece_weight,
     )
 
+    category_val = raw.get("foodCategory")
+    if isinstance(category_val, dict):
+        category_val = category_val.get("description")
+
     return {
         "food_id": f"usda:{fdc_id}",
         "external_id": str(fdc_id),
+        "source_food_id": str(fdc_id),
         "source": "usda",
         "source_label": "USDA FoodData Central",
+        "category": category_val or data_type,
+        "description": raw.get("additionalDescriptions") or raw.get("ingredients") or None,
         "data_type": data_type,
         "name": name,
         "brand": brand,
@@ -229,11 +263,15 @@ def normalize_usda_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "piece_weight": piece_weight,
         "piece_unit": base_unit if piece_weight else None,
         "piece_description": piece_desc,
+        "density_g_per_ml": None,
         "supported_units": supported_units,
         "calories": calories,
         "protein": protein,
         "carbohydrates": carbohydrates,
         "fat": fat,
+        "fiber": fiber,
+        "sugar": sugar,
+        "saturated_fat": saturated_fat,
         "micronutrients": micros,
     }
 
@@ -282,17 +320,20 @@ def normalize_off_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         val = _opt_float(nutriments.get(f"{base_key}{suffix}"))
         if val is None and suffix == "_100g" and data_per == "100ml":
             val = _opt_float(nutriments.get(f"{base_key}_100ml"))
-        return round(val, 1) if val is not None else None
+        return round(val, 4) if val is not None else None
 
     calories = pick_macro("energy-kcal")
     if calories is None:
         kj_val = _opt_float(nutriments.get(f"energy-kj{suffix}"))
         if kj_val is not None:
-            calories = round(kj_val / 4.184, 1)
+            calories = round(kj_val / 4.184, 4)
 
     protein = pick_macro("proteins")
     carbohydrates = pick_macro("carbohydrates")
     fat = pick_macro("fat")
+    fiber = pick_macro("fiber")
+    sugar = pick_macro("sugars")
+    saturated_fat = pick_macro("saturated-fat")
 
     # Skip empty/uninformative OpenFoodFacts entries missing all core macros
     if calories is None and protein is None and carbohydrates is None and fat is None:
@@ -303,10 +344,9 @@ def normalize_off_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         raw_val = _opt_float(nutriments.get(f"{off_key}{suffix}"))
         if raw_val is not None:
             converted = raw_val * factor
-            decimals = 2 if target_unit == "mcg" else 1
             micros[m_key] = {
                 "label": micros[m_key]["label"],
-                "amount": round(converted, decimals),
+                "amount": round(converted, 4),
                 "unit": target_unit,
                 "available": True,
             }
@@ -328,8 +368,11 @@ def normalize_off_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {
         "food_id": f"off:{code}",
         "external_id": code,
+        "source_food_id": code,
         "source": "openfoodfacts",
         "source_label": "OpenFoodFacts",
+        "category": _clean_tag_text(raw.get("categories")) or "Packaged Product",
+        "description": _clean_tag_text(raw.get("generic_name")),
         "data_type": "Packaged Product",
         "name": name,
         "brand": brand,
@@ -343,25 +386,30 @@ def normalize_off_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "piece_weight": piece_weight,
         "piece_unit": base_unit if piece_weight else None,
         "piece_description": piece_desc,
+        "density_g_per_ml": None,
         "supported_units": supported_units,
         "calories": calories,
         "protein": protein,
         "carbohydrates": carbohydrates,
         "fat": fat,
+        "fiber": fiber,
+        "sugar": sugar,
+        "saturated_fat": saturated_fat,
         "micronutrients": micros,
     }
 
 
 def _relevance_score(item: Dict[str, Any], query_lower: str) -> tuple:
-    """Rank exact/prefix matches and whole-food entries ahead of noisy branded matches."""
+    """Rank exact/prefix matches and curated/whole-food entries ahead of noisy branded matches."""
     name_lower = (item.get("name") or "").strip().lower()
     exact = 0 if name_lower == query_lower else 1
     prefix = 0 if name_lower.startswith(query_lower) else 1
     word_prefix = 0 if any(tok.startswith(query_lower) for tok in re.split(r"[\s,()-]+", name_lower)) else 1
+    is_curated = 0 if item.get("source") == "ifct" or str(item.get("food_id") or "").startswith(("ifct:", "usda:egg_", "usda:chicken_", "usda:banana_", "usda:apple_", "usda:potato_", "usda:oats_", "usda:almonds_")) else 1
     data_type = (item.get("data_type") or "").lower()
     is_whole_food = 0 if any(t in data_type for t in ("foundation", "sr legacy", "survey")) else 1
     has_calories = 0 if item.get("calories") is not None else 1
-    return (exact, prefix, word_prefix, is_whole_food, has_calories, len(name_lower))
+    return (exact, prefix, word_prefix, is_curated, is_whole_food, has_calories, len(name_lower))
 
 
 class FoodSearchService:
@@ -379,12 +427,13 @@ class FoodSearchService:
             )
 
         selected_source = (source or "all").strip().lower()
+        want_ifct = selected_source in ("all", "ifct", "curated")
         want_usda = selected_source in ("all", "usda")
         want_off = selected_source in ("all", "openfoodfacts", "off")
-        if not want_usda and not want_off:
+        if not want_ifct and not want_usda and not want_off:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid food source filter. Use 'all', 'usda', or 'openfoodfacts'.",
+                detail="Invalid food source filter. Use 'all', 'ifct', 'usda', or 'openfoodfacts'.",
             )
 
         usda_key = (os.getenv("USDA_API_KEY") or "").strip()
@@ -392,6 +441,20 @@ class FoodSearchService:
         per_source = max(6, min(max_total, 12))
         results: List[Dict[str, Any]] = []
         source_status: Dict[str, Any] = {}
+
+        if selected_source in ("all", "ifct", "curated", "usda"):
+            curated_matches = search_curated_foods(
+                clean_q,
+                source_filter="ifct" if selected_source == "ifct" else selected_source,
+                limit=per_source,
+            )
+            results.extend(curated_matches)
+            if curated_matches:
+                source_status["composition_db"] = {
+                    "status": "ok",
+                    "count": len(curated_matches),
+                    "message": f"Found {len(curated_matches)} verified IFCT/USDA items",
+                }
 
         async with httpx.AsyncClient(timeout=10.0, headers=HTTP_HEADERS) as client:
             async def fetch_usda() -> List[Dict[str, Any]]:
@@ -534,6 +597,10 @@ class FoodSearchService:
         raw_id = (food_id or "").strip()
         if not raw_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Food ID is required.")
+
+        curated_hit = get_curated_food_by_id(raw_id)
+        if curated_hit:
+            return curated_hit
 
         if ":" in raw_id:
             prefix, external_id = raw_id.split(":", 1)
