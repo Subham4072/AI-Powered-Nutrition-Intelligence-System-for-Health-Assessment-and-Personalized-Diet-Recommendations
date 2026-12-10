@@ -509,12 +509,22 @@ class TestFastAPIDeficiencyRoutes(unittest.TestCase):
             self.assertEqual(manual_upd.json()["data"]["blood_report_id"], "report-1")
             self.assertEqual(manual_upd.json()["data"]["bayesian_updates"]["blood_report_id"], "report-1")
 
-            # 7. User A fetches explanations
+            # 7. User A fetches saved record and explanations cleanly (full metadata round-trip)
+            get_resp = self.client.get(f"/api/deficiency/results/{pred_id}")
+            self.assertEqual(get_resp.status_code, 200)
+            saved_rec = get_resp.json()["data"]
+            self.assertEqual(saved_rec["blood_report_id"], "report-1")
+            self.assertEqual(saved_rec["clinical_validity"], "unvalidated_experimental_baseline")
+            self.assertTrue(len(saved_rec["warnings"]) >= 3)
+            self.assertEqual(saved_rec["shap_metadata"]["baseline_type"], "class_weighted_training_expectation")
+            self.assertIn("high_risk_targets", saved_rec["summary"])
+
             exp_resp = self.client.get(f"/api/deficiency/explanations/{pred_id}")
             self.assertEqual(exp_resp.status_code, 200)
             self.assertIn("def_iron", exp_resp.json()["data"]["explanations"])
+            self.assertEqual(exp_resp.json()["data"]["shap_metadata"]["baseline_type"], "class_weighted_training_expectation")
 
-            # 8. User B cannot see or mutate User A's prediction (strict isolation)
+            # 8. User B cannot see or mutate User A's prediction or explanations (strict isolation)
             active_user["current"] = self.user_b
             b_list = self.client.get("/api/deficiency/results")
             self.assertEqual(b_list.status_code, 200)
@@ -523,11 +533,46 @@ class TestFastAPIDeficiencyRoutes(unittest.TestCase):
             b_get = self.client.get(f"/api/deficiency/results/{pred_id}")
             self.assertEqual(b_get.status_code, 404)
 
+            b_exp = self.client.get(f"/api/deficiency/explanations/{pred_id}")
+            self.assertEqual(b_exp.status_code, 404)
+
             b_upd = self.client.post(
                 "/api/deficiency/update-blood-evidence",
                 json={"prediction_id": pred_id, "blood_report_id": "report-1"},
             )
             self.assertEqual(b_upd.status_code, 404)
+
+    def test_missing_table_and_postgres_error_mapping(self):
+        app.dependency_overrides[get_current_user] = lambda: self.user_a
+
+        class MissingTableClient:
+            def from_(self, _table):
+                class Q:
+                    def select(self, *_a, **_kw): return self
+                    def eq(self, *_a): return self
+                    def order(self, *_a, **_kw): return self
+                    def execute(self):
+                        raise Exception("{'code': 'PGRST205', 'message': \"Could not find the table 'public.deficiency_predictions' in the schema cache\"}")
+                return Q()
+
+        class InvalidUuidClient:
+            def from_(self, _table):
+                class Q:
+                    def select(self, *_a, **_kw): return self
+                    def eq(self, *_a): return self
+                    def limit(self, *_a): return self
+                    def execute(self):
+                        raise Exception("{'code': '22P02', 'message': 'invalid input syntax for type uuid: \"bad-id\"'}")
+                return Q()
+
+        with patch("services.deficiency_service.get_authed_supabase_client", return_value=MissingTableClient()):
+            resp_503 = self.client.get("/api/deficiency/results")
+            self.assertEqual(resp_503.status_code, 503)
+            self.assertIn("supabase_schema_additive.sql", resp_503.json()["detail"])
+
+        with patch("services.deficiency_service.get_authed_supabase_client", return_value=InvalidUuidClient()):
+            resp_400 = self.client.get("/api/deficiency/results/bad-id")
+            self.assertEqual(resp_400.status_code, 400)
 
 
 if __name__ == "__main__":

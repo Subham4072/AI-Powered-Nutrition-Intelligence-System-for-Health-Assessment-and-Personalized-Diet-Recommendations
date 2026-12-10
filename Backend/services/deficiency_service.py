@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 
 from ml_engine.bayesian.probability_updating import update_predictions_with_blood_evidence
-from ml_engine.config import FEATURE_COLUMNS
+from ml_engine.config import EXPERIMENTAL_DISCLAIMER, FEATURE_COLUMNS
 from ml_engine.explainability.shap_explainer import explain_prediction
 from ml_engine.prediction.prediction_service import predict_deficiency_risks
 from services.health_service import HealthService
@@ -95,6 +95,21 @@ def _raise_db_error(exc: Exception, user_id: str, action: str) -> None:
                 "Please execute `Backend/ml_engine/supabase_schema_additive.sql` in Supabase Dashboard -> SQL Editor."
             ),
         )
+    if "22p02" in lower or "invalid input syntax for type uuid" in lower:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid UUID identifier supplied.",
+        )
+    if "42501" in lower or "row-level security" in lower:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied by Supabase Row Level Security policy.",
+        )
+    if "23503" in lower or "foreign key" in lower:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Referenced blood report record does not exist or is inaccessible.",
+        )
     logger.error(f"[Deficiency] {action} failed for user {user_id}: {msg}")
     raise HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -108,10 +123,15 @@ def _format_prediction_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "user_id": row.get("user_id"),
         "model_version": row.get("model_version"),
         "result_type": row.get("result_type") or "experimental_predicted_risk_score",
+        "clinical_validity": row.get("clinical_validity") or "unvalidated_experimental_baseline",
+        "disclaimer": EXPERIMENTAL_DISCLAIMER,
         "input_features": row.get("input_features") or {},
         "imputed_features": row.get("imputed_features") or [],
+        "summary": row.get("summary") or {},
+        "warnings": row.get("warnings") or [],
         "predictions": row.get("predictions") or {},
         "shap_explanations": row.get("shap_explanations") or {},
+        "shap_metadata": row.get("shap_metadata") or {},
         "bayesian_updates": row.get("bayesian_updates") or {},
         "blood_report_id": row.get("blood_report_id"),
         "data_sources": row.get("data_sources") or {},
@@ -392,10 +412,14 @@ class DeficiencyService:
                 "user_id": user.id,
                 "model_version": pred_result["model_version"],
                 "result_type": pred_result["result_type"],
+                "clinical_validity": pred_result.get("clinical_validity", "unvalidated_experimental_baseline"),
                 "input_features": pred_result["feature_values_used"],
                 "imputed_features": pred_result["imputed_features"],
+                "summary": pred_result.get("summary", {}),
+                "warnings": combined_warnings,
                 "predictions": pred_result["predictions"],
                 "shap_explanations": shap_result.get("explanations", {}),
+                "shap_metadata": response_data["shap_metadata"],
                 "bayesian_updates": bayesian_result,
                 "blood_report_id": applied_report_id,
                 "data_sources": sources,
@@ -459,13 +483,20 @@ class DeficiencyService:
     def get_explanations(result_id: str, user: AuthenticatedUser) -> Dict[str, Any]:
         record = DeficiencyService.get_result_by_id(result_id, user)
         explanations = record.get("shap_explanations") or {}
+        shap_meta = record.get("shap_metadata") or {}
         if not explanations and record.get("input_features"):
             computed = explain_prediction(record["input_features"], top_k=5)
             explanations = computed.get("explanations", {})
+            shap_meta = {
+                "baseline_type": computed.get("baseline_type"),
+                "is_causal_evidence": computed.get("is_causal_evidence"),
+                "disclaimer": computed.get("disclaimer"),
+            }
         return {
             "prediction_id": record["id"],
             "model_version": record["model_version"],
             "result_type": record["result_type"],
+            "shap_metadata": shap_meta,
             "explanations": explanations,
         }
 
