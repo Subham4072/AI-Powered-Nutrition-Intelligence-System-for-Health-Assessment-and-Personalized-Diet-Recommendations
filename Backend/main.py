@@ -75,6 +75,7 @@ from routes.food_diary import router as food_diary_router
 from routes.foods import router as foods_router
 from routes.blood_reports import router as blood_reports_router
 from routes.recommendations import router as recommendations_router
+from routes.deficiency import router as deficiency_router
 
 # Register Routers under /api
 app.include_router(health_router, prefix="/api")
@@ -88,6 +89,7 @@ app.include_router(food_diary_router, prefix="/api")
 app.include_router(foods_router, prefix="/api")
 app.include_router(blood_reports_router, prefix="/api")
 app.include_router(recommendations_router, prefix="/api")
+app.include_router(deficiency_router, prefix="/api")
 
 
 @app.get("/", summary="Root Index Endpoint")

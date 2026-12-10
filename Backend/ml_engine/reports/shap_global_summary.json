@@ -1,0 +1,230 @@
+{
+  "model_version": "1.0.0",
+  "samples_analyzed": 300,
+  "global_top_features_per_target": {
+    "def_iron": [
+      {
+        "feature": "iron_mg",
+        "mean_abs_shap": 0.26747
+      },
+      {
+        "feature": "gender_female",
+        "mean_abs_shap": 0.16694
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.05798
+      },
+      {
+        "feature": "fatigue_score",
+        "mean_abs_shap": 0.04782
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.03289
+      }
+    ],
+    "def_vitamin_d": [
+      {
+        "feature": "vitamin_d_iu",
+        "mean_abs_shap": 0.26735
+      },
+      {
+        "feature": "vitamin_b12_mcg",
+        "mean_abs_shap": 0.10131
+      },
+      {
+        "feature": "muscle_weakness_score",
+        "mean_abs_shap": 0.06554
+      },
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.03903
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.02167
+      }
+    ],
+    "def_vitamin_b12": [
+      {
+        "feature": "vitamin_b12_mcg",
+        "mean_abs_shap": 0.28877
+      },
+      {
+        "feature": "vitamin_d_iu",
+        "mean_abs_shap": 0.09898
+      },
+      {
+        "feature": "fatigue_score",
+        "mean_abs_shap": 0.06191
+      },
+      {
+        "feature": "mood_changes_score",
+        "mean_abs_shap": 0.05976
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.03515
+      }
+    ],
+    "def_calcium": [
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.29306
+      },
+      {
+        "feature": "muscle_weakness_score",
+        "mean_abs_shap": 0.18511
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.03199
+      },
+      {
+        "feature": "iron_mg",
+        "mean_abs_shap": 0.01835
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.0165
+      }
+    ],
+    "def_protein": [
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.28362
+      },
+      {
+        "feature": "hair_loss_score",
+        "mean_abs_shap": 0.08059
+      },
+      {
+        "feature": "muscle_weakness_score",
+        "mean_abs_shap": 0.07767
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.07408
+      },
+      {
+        "feature": "vitamin_b12_mcg",
+        "mean_abs_shap": 0.04318
+      }
+    ],
+    "def_vitamin_c": [
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.25633
+      },
+      {
+        "feature": "skin_issues_score",
+        "mean_abs_shap": 0.12202
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.06151
+      },
+      {
+        "feature": "iron_mg",
+        "mean_abs_shap": 0.05333
+      },
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.03133
+      }
+    ],
+    "def_zinc": [
+      {
+        "feature": "hair_loss_score",
+        "mean_abs_shap": 0.31937
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.18023
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.03951
+      },
+      {
+        "feature": "vitamin_b12_mcg",
+        "mean_abs_shap": 0.02867
+      },
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.01358
+      }
+    ],
+    "def_magnesium": [
+      {
+        "feature": "muscle_weakness_score",
+        "mean_abs_shap": 0.43166
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.04973
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.01396
+      },
+      {
+        "feature": "iron_mg",
+        "mean_abs_shap": 0.00698
+      },
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.00558
+      }
+    ],
+    "def_folate_b9": [
+      {
+        "feature": "fatigue_score",
+        "mean_abs_shap": 0.26506
+      },
+      {
+        "feature": "iron_mg",
+        "mean_abs_shap": 0.2363
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.04974
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.02177
+      },
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.0135
+      }
+    ],
+    "def_vitamin_a": [
+      {
+        "feature": "skin_issues_score",
+        "mean_abs_shap": 0.4251
+      },
+      {
+        "feature": "calories",
+        "mean_abs_shap": 0.05754
+      },
+      {
+        "feature": "protein_g",
+        "mean_abs_shap": 0.01432
+      },
+      {
+        "feature": "iron_mg",
+        "mean_abs_shap": 0.01167
+      },
+      {
+        "feature": "calcium_mg",
+        "mean_abs_shap": 0.00919
+      }
+    ]
+  },
+  "charts": {
+    "heatmap": "D:\\INTERNSHIPS\\Infosys Springboard 7.0\\Diet_Recommendation_System\\Backend\\ml_engine\\reports\\shap_global_importance_heatmap.png",
+    "overall_bar": "D:\\INTERNSHIPS\\Infosys Springboard 7.0\\Diet_Recommendation_System\\Backend\\ml_engine\\reports\\shap_overall_feature_bar.png"
+  }
+}

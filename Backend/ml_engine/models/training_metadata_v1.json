@@ -1,0 +1,235 @@
+{
+  "model_version": "1.0.0",
+  "trained_at_utc": "2026-12-10T09:31:26.563059+00:00",
+  "train_samples": 1920,
+  "test_samples": 480,
+  "feature_columns": [
+    "age",
+    "gender_female",
+    "calories",
+    "protein_g",
+    "iron_mg",
+    "calcium_mg",
+    "vitamin_d_iu",
+    "vitamin_b12_mcg",
+    "fatigue_score",
+    "hair_loss_score",
+    "skin_issues_score",
+    "muscle_weakness_score",
+    "mood_changes_score"
+  ],
+  "active_targets": [
+    "def_iron",
+    "def_vitamin_d",
+    "def_vitamin_b12",
+    "def_calcium",
+    "def_protein",
+    "def_vitamin_c",
+    "def_zinc",
+    "def_magnesium",
+    "def_folate_b9",
+    "def_vitamin_a"
+  ],
+  "unavailable_targets": {},
+  "training_medians": {
+    "age": 43.0,
+    "gender_female": 0.0,
+    "calories": 850.0,
+    "protein_g": 39.055,
+    "iron_mg": 10.75,
+    "calcium_mg": 391.68,
+    "vitamin_d_iu": 37.32,
+    "vitamin_b12_mcg": 0.83,
+    "fatigue_score": 1.0,
+    "hair_loss_score": 2.0,
+    "skin_issues_score": 1.0,
+    "muscle_weakness_score": 2.0,
+    "mood_changes_score": 2.0
+  },
+  "decision_thresholds": {
+    "def_iron": 0.575,
+    "def_vitamin_d": 0.5,
+    "def_vitamin_b12": 0.5,
+    "def_calcium": 0.5,
+    "def_protein": 0.55,
+    "def_vitamin_c": 0.5,
+    "def_zinc": 0.45,
+    "def_magnesium": 0.5,
+    "def_folate_b9": 0.5,
+    "def_vitamin_a": 0.425
+  },
+  "cv_summary": {
+    "def_iron": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.575,
+      "train_positive_count": 1316,
+      "train_negative_count": 604,
+      "cv_balanced_accuracy": 0.9968,
+      "cv_macro_f1": 0.997,
+      "cv_positive_f1": 0.9981,
+      "cv_precision": 0.9977,
+      "cv_recall": 0.9985
+    },
+    "def_vitamin_d": {
+      "selected_hyperparameters": {
+        "n_estimators": 250,
+        "max_depth": null,
+        "min_samples_split": 4,
+        "min_samples_leaf": 2,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.5,
+      "train_positive_count": 1904,
+      "train_negative_count": 16,
+      "cv_balanced_accuracy": 0.9682,
+      "cv_macro_f1": 0.9542,
+      "cv_positive_f1": 0.9992,
+      "cv_precision": 0.9995,
+      "cv_recall": 0.9989
+    },
+    "def_vitamin_b12": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.5,
+      "train_positive_count": 1590,
+      "train_negative_count": 330,
+      "cv_balanced_accuracy": 1.0,
+      "cv_macro_f1": 1.0,
+      "cv_positive_f1": 1.0,
+      "cv_precision": 1.0,
+      "cv_recall": 1.0
+    },
+    "def_calcium": {
+      "selected_hyperparameters": {
+        "n_estimators": 250,
+        "max_depth": null,
+        "min_samples_split": 4,
+        "min_samples_leaf": 2,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.5,
+      "train_positive_count": 1688,
+      "train_negative_count": 232,
+      "cv_balanced_accuracy": 1.0,
+      "cv_macro_f1": 1.0,
+      "cv_positive_f1": 1.0,
+      "cv_precision": 1.0,
+      "cv_recall": 1.0
+    },
+    "def_protein": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.55,
+      "train_positive_count": 1359,
+      "train_negative_count": 561,
+      "cv_balanced_accuracy": 1.0,
+      "cv_macro_f1": 1.0,
+      "cv_positive_f1": 1.0,
+      "cv_precision": 1.0,
+      "cv_recall": 1.0
+    },
+    "def_vitamin_c": {
+      "selected_hyperparameters": {
+        "n_estimators": 250,
+        "max_depth": null,
+        "min_samples_split": 4,
+        "min_samples_leaf": 2,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.5,
+      "train_positive_count": 1824,
+      "train_negative_count": 96,
+      "cv_balanced_accuracy": 1.0,
+      "cv_macro_f1": 1.0,
+      "cv_positive_f1": 1.0,
+      "cv_precision": 1.0,
+      "cv_recall": 1.0
+    },
+    "def_zinc": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.45,
+      "train_positive_count": 627,
+      "train_negative_count": 1293,
+      "cv_balanced_accuracy": 0.9996,
+      "cv_macro_f1": 0.9994,
+      "cv_positive_f1": 0.9992,
+      "cv_precision": 0.9984,
+      "cv_recall": 1.0
+    },
+    "def_magnesium": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.5,
+      "train_positive_count": 921,
+      "train_negative_count": 999,
+      "cv_balanced_accuracy": 0.9995,
+      "cv_macro_f1": 0.9995,
+      "cv_positive_f1": 0.9995,
+      "cv_precision": 1.0,
+      "cv_recall": 0.9989
+    },
+    "def_folate_b9": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.5,
+      "train_positive_count": 478,
+      "train_negative_count": 1442,
+      "cv_balanced_accuracy": 1.0,
+      "cv_macro_f1": 1.0,
+      "cv_positive_f1": 1.0,
+      "cv_precision": 1.0,
+      "cv_recall": 1.0
+    },
+    "def_vitamin_a": {
+      "selected_hyperparameters": {
+        "n_estimators": 150,
+        "max_depth": null,
+        "min_samples_split": 2,
+        "min_samples_leaf": 1,
+        "class_weight": "balanced"
+      },
+      "decision_threshold": 0.425,
+      "train_positive_count": 863,
+      "train_negative_count": 1057,
+      "cv_balanced_accuracy": 1.0,
+      "cv_macro_f1": 1.0,
+      "cv_positive_f1": 1.0,
+      "cv_precision": 1.0,
+      "cv_recall": 1.0
+    }
+  },
+  "xgboost_available": true,
+  "bundle_file": "deficiency_rf_bundle_v1.joblib"
+}

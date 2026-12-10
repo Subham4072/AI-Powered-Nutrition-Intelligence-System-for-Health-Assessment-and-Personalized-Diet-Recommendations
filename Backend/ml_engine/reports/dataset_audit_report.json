@@ -1,0 +1,368 @@
+{
+  "primary_training_dataset": {
+    "file_name": "nutrition_training_data.csv",
+    "shape": [
+      2400,
+      23
+    ],
+    "columns": [
+      "age",
+      "gender_female",
+      "calories",
+      "protein_g",
+      "iron_mg",
+      "calcium_mg",
+      "vitamin_d_iu",
+      "vitamin_b12_mcg",
+      "fatigue_score",
+      "hair_loss_score",
+      "skin_issues_score",
+      "muscle_weakness_score",
+      "mood_changes_score",
+      "def_iron",
+      "def_vitamin_d",
+      "def_vitamin_b12",
+      "def_calcium",
+      "def_protein",
+      "def_vitamin_c",
+      "def_zinc",
+      "def_magnesium",
+      "def_folate_b9",
+      "def_vitamin_a"
+    ],
+    "feature_columns": [
+      "age",
+      "gender_female",
+      "calories",
+      "protein_g",
+      "iron_mg",
+      "calcium_mg",
+      "vitamin_d_iu",
+      "vitamin_b12_mcg",
+      "fatigue_score",
+      "hair_loss_score",
+      "skin_issues_score",
+      "muscle_weakness_score",
+      "mood_changes_score"
+    ],
+    "target_columns": [
+      "def_iron",
+      "def_vitamin_d",
+      "def_vitamin_b12",
+      "def_calcium",
+      "def_protein",
+      "def_vitamin_c",
+      "def_zinc",
+      "def_magnesium",
+      "def_folate_b9",
+      "def_vitamin_a"
+    ],
+    "participant_id_columns_found": [],
+    "missing_values_total": 0,
+    "exact_duplicate_rows": 0,
+    "feature_only_duplicate_rows": 0,
+    "feature_audit": {
+      "age": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 18.0,
+        "median": 42.0,
+        "max": 65.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      },
+      "gender_female": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 0.0,
+        "max": 1.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      },
+      "calories": {
+        "dtype": "float64",
+        "missing": 0,
+        "min": 850.0,
+        "median": 850.0,
+        "max": 2480.17,
+        "iqr_outliers": 120,
+        "out_of_physical_bounds": 0
+      },
+      "protein_g": {
+        "dtype": "float64",
+        "missing": 0,
+        "min": 18.0,
+        "median": 39.055,
+        "max": 127.3,
+        "iqr_outliers": 31,
+        "out_of_physical_bounds": 0
+      },
+      "iron_mg": {
+        "dtype": "float64",
+        "missing": 0,
+        "min": 2.0,
+        "median": 10.725,
+        "max": 33.34,
+        "iqr_outliers": 20,
+        "out_of_physical_bounds": 0
+      },
+      "calcium_mg": {
+        "dtype": "float64",
+        "missing": 0,
+        "min": 150.0,
+        "median": 385.12,
+        "max": 1500.0,
+        "iqr_outliers": 31,
+        "out_of_physical_bounds": 0
+      },
+      "vitamin_d_iu": {
+        "dtype": "float64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 37.525,
+        "max": 325.59,
+        "iqr_outliers": 68,
+        "out_of_physical_bounds": 0
+      },
+      "vitamin_b12_mcg": {
+        "dtype": "float64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 0.84,
+        "max": 5.07,
+        "iqr_outliers": 52,
+        "out_of_physical_bounds": 0
+      },
+      "fatigue_score": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 2.0,
+        "max": 3.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      },
+      "hair_loss_score": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 2.0,
+        "max": 3.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      },
+      "skin_issues_score": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 1.0,
+        "max": 3.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      },
+      "muscle_weakness_score": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 2.0,
+        "max": 3.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      },
+      "mood_changes_score": {
+        "dtype": "int64",
+        "missing": 0,
+        "min": 0.0,
+        "median": 2.0,
+        "max": 3.0,
+        "iqr_outliers": 0,
+        "out_of_physical_bounds": 0
+      }
+    },
+    "target_audit": {
+      "def_iron": {
+        "present": true,
+        "positive_count": 1645,
+        "negative_count": 755,
+        "positive_rate": 0.6854,
+        "minority_count": 755,
+        "top_correlated_feature": "iron_mg",
+        "top_correlation": -0.6371,
+        "eligible_for_training": true,
+        "warnings": [
+          "strong_feature_rule_dependency (iron_mg Pearson r=-0.6371)"
+        ]
+      },
+      "def_vitamin_d": {
+        "present": true,
+        "positive_count": 2380,
+        "negative_count": 20,
+        "positive_rate": 0.9917,
+        "minority_count": 20,
+        "top_correlated_feature": "vitamin_d_iu",
+        "top_correlation": -0.3071,
+        "eligible_for_training": true,
+        "warnings": [
+          "extreme_class_imbalance (minority_count=20, ratio=119.0:1)"
+        ]
+      },
+      "def_vitamin_b12": {
+        "present": true,
+        "positive_count": 1988,
+        "negative_count": 412,
+        "positive_rate": 0.8283,
+        "minority_count": 412,
+        "top_correlated_feature": "vitamin_b12_mcg",
+        "top_correlation": -0.6718,
+        "eligible_for_training": true,
+        "warnings": [
+          "strong_feature_rule_dependency (vitamin_b12_mcg Pearson r=-0.6718)"
+        ]
+      },
+      "def_calcium": {
+        "present": true,
+        "positive_count": 2110,
+        "negative_count": 290,
+        "positive_rate": 0.8792,
+        "minority_count": 290,
+        "top_correlated_feature": "calcium_mg",
+        "top_correlation": -0.5072,
+        "eligible_for_training": true,
+        "warnings": []
+      },
+      "def_protein": {
+        "present": true,
+        "positive_count": 1699,
+        "negative_count": 701,
+        "positive_rate": 0.7079,
+        "minority_count": 701,
+        "top_correlated_feature": "protein_g",
+        "top_correlation": -0.6615,
+        "eligible_for_training": true,
+        "warnings": [
+          "strong_feature_rule_dependency (protein_g Pearson r=-0.6615)"
+        ]
+      },
+      "def_vitamin_c": {
+        "present": true,
+        "positive_count": 2280,
+        "negative_count": 120,
+        "positive_rate": 0.95,
+        "minority_count": 120,
+        "top_correlated_feature": "calories",
+        "top_correlation": -0.5197,
+        "eligible_for_training": true,
+        "warnings": [
+          "high_class_imbalance (minority_count=120, ratio=19.0:1)"
+        ]
+      },
+      "def_zinc": {
+        "present": true,
+        "positive_count": 784,
+        "negative_count": 1616,
+        "positive_rate": 0.3267,
+        "minority_count": 784,
+        "top_correlated_feature": "hair_loss_score",
+        "top_correlation": 0.6128,
+        "eligible_for_training": true,
+        "warnings": [
+          "strong_feature_rule_dependency (hair_loss_score Pearson r=0.6128)"
+        ]
+      },
+      "def_magnesium": {
+        "present": true,
+        "positive_count": 1151,
+        "negative_count": 1249,
+        "positive_rate": 0.4796,
+        "minority_count": 1151,
+        "top_correlated_feature": "muscle_weakness_score",
+        "top_correlation": 0.8189,
+        "eligible_for_training": true,
+        "warnings": [
+          "strong_feature_rule_dependency (muscle_weakness_score Pearson r=0.8189)"
+        ]
+      },
+      "def_folate_b9": {
+        "present": true,
+        "positive_count": 598,
+        "negative_count": 1802,
+        "positive_rate": 0.2492,
+        "minority_count": 598,
+        "top_correlated_feature": "fatigue_score",
+        "top_correlation": 0.5148,
+        "eligible_for_training": true,
+        "warnings": []
+      },
+      "def_vitamin_a": {
+        "present": true,
+        "positive_count": 1079,
+        "negative_count": 1321,
+        "positive_rate": 0.4496,
+        "minority_count": 1079,
+        "top_correlated_feature": "skin_issues_score",
+        "top_correlation": 0.818,
+        "eligible_for_training": true,
+        "warnings": [
+          "strong_feature_rule_dependency (skin_issues_score Pearson r=0.818)"
+        ]
+      }
+    }
+  },
+  "auxiliary_datasets": {
+    "daily_food_nutrition": {
+      "file_name": "daily_food_nutrition_dataset.csv",
+      "role": "auxiliary_food_reference_only_not_for_ml_training",
+      "total_data_rows_in_file": 651,
+      "well_formed_rows": 645,
+      "malformed_rows_count": 6,
+      "malformed_examples": [
+        {
+          "line_number": 21,
+          "column_count": 13,
+          "expected_columns": 12,
+          "sample_prefix": "Milk (2%, 1 cup),Dairy"
+        },
+        {
+          "line_number": 50,
+          "column_count": 13,
+          "expected_columns": 12,
+          "sample_prefix": "Tea (Green, 1 cup),Beverage"
+        },
+        {
+          "line_number": 235,
+          "column_count": 13,
+          "expected_columns": 12,
+          "sample_prefix": "Mustard (1 tbsp, yellow),Condiment"
+        },
+        {
+          "line_number": 238,
+          "column_count": 13,
+          "expected_columns": 12,
+          "sample_prefix": "Spinach (1 cup, raw),Vegetable"
+        },
+        {
+          "line_number": 378,
+          "column_count": 13,
+          "expected_columns": 12,
+          "sample_prefix": "Margarita (1 drink, 4oz),Beverage"
+        }
+      ],
+      "exact_duplicate_rows_among_well_formed": 54,
+      "invalid_meal_types": {
+        "Side": 1
+      },
+      "notes": "Contains unquoted commas in Food_Item names (causing 13-col splits), duplicate entries, and non-standardized portion units. Cleaned rows can be loaded for food recommendation reference only via clean_daily_food_reference_df()."
+    },
+    "fssai_icmr_indian_foods": {
+      "file_name": "fssai_icmr_indian_foods.csv",
+      "role": "auxiliary_indian_food_reference_only_not_for_ml_training",
+      "shape": [
+        18,
+        14
+      ],
+      "missing_values_total": 0,
+      "exact_duplicates": 0
+    }
+  }
+}
