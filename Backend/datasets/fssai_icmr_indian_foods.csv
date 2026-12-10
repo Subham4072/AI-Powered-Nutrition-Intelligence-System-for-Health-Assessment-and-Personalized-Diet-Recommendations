@@ -1,0 +1,19 @@
+food_id,food_name,category,fssai_icmr_ref,calories_per_100g,protein_per_100g,carbs_per_100g,fats_per_100g,iron_mg_per_100g,calcium_mg_per_100g,vitamin_d_iu_per_100g,vitamin_b12_mcg_per_100g,vitamin_c_mg_per_100g,zinc_mg_per_100g
+IND001,Chapati / Roti (Whole Wheat),Cereals & Millets,ICMR-IFCT / FSSAI,297.0,11.0,55.0,3.7,3.6,42.0,0.0,0.0,0.0,1.8
+IND002,Steamed White Rice (Chawal),Cereals & Millets,ICMR-IFCT / FSSAI,130.0,2.7,28.2,0.3,0.8,10.0,0.0,0.0,0.0,0.6
+IND003,Dal Tadka (Yellow Lentils),Pulses & Legumes,ICMR-IFCT / FSSAI,148.0,7.8,20.5,4.2,2.9,32.0,0.0,0.0,1.2,1.1
+IND004,Palak Paneer,Dairy & Greens,ICMR-IFCT / FSSAI,165.0,9.4,6.2,11.5,2.6,145.0,8.0,0.3,12.0,1.4
+IND005,Rajma Masala (Kidney Beans),Pulses & Legumes,ICMR-IFCT / FSSAI,140.0,8.1,21.0,2.8,2.8,38.0,0.0,0.0,1.5,1.3
+IND006,Chole / Chickpea Curry,Pulses & Legumes,ICMR-IFCT / FSSAI,164.0,8.9,24.5,4.1,3.1,49.0,0.0,0.0,2.0,1.5
+IND007,Poha (Flattened Rice),Breakfast Cereals,ICMR-IFCT / FSSAI,158.0,3.2,28.0,3.8,4.5,18.0,0.0,0.0,3.5,0.7
+IND008,Idli (Steamed Rice & Urad),Fermented Foods,ICMR-IFCT / FSSAI,156.0,4.9,31.0,1.1,1.2,24.0,0.0,0.0,0.0,0.8
+IND009,Masala Dosa,Fermented Foods,ICMR-IFCT / FSSAI,168.0,3.9,25.4,5.6,1.5,22.0,0.0,0.0,4.0,0.7
+IND010,Dahi / Curd (Plain),Dairy Products,FSSAI Dairy Standard,98.0,3.5,4.7,7.0,0.2,149.0,25.0,0.5,0.5,0.6
+IND011,Aloo Paratha,Stuffed Flatbreads,ICMR-IFCT / FSSAI,210.0,4.8,31.5,7.2,1.9,26.0,0.0,0.0,6.5,0.9
+IND012,Chicken Curry (Home Style),Poultry & Meat,ICMR-IFCT / FSSAI,175.0,18.5,4.5,9.2,1.4,20.0,18.0,0.6,2.0,2.1
+IND013,Paneer (Cottage Cheese),Dairy Products,FSSAI Dairy Standard,265.0,18.3,1.2,20.8,0.2,208.0,12.0,0.4,0.0,2.3
+IND014,Toned Milk (Fortified Doodh),Fortified Dairy,FSSAI +F Fortification,62.0,3.2,4.8,3.4,0.05,120.0,45.0,0.5,1.0,0.4
+IND015,Palak (Spinach) Sabzi,Leafy Vegetables,ICMR-IFCT / FSSAI,28.0,2.9,3.6,0.5,2.7,99.0,0.0,0.0,28.0,0.5
+IND016,Ragi (Finger Millet) Roti,Millets,ICMR-IFCT / FSSAI,260.0,7.3,52.0,1.9,3.9,344.0,0.0,0.0,0.0,2.3
+IND017,Sprouted Moong Salad,Pulses & Sprouts,ICMR-IFCT / FSSAI,82.0,6.8,13.5,0.5,1.8,27.0,0.0,0.0,18.5,1.0
+IND018,Boiled Egg (Whole),Eggs,ICMR-IFCT / FSSAI,155.0,12.6,1.1,10.6,1.8,50.0,82.0,1.1,0.0,1.3
