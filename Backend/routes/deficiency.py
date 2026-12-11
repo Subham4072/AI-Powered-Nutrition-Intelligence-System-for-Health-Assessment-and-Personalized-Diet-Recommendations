@@ -3,7 +3,8 @@ Authenticated API Routes for Vitanex AI ML Nutritional Deficiency Detection Engi
 All endpoints verify Supabase JWT and strictly enforce user ownership (`current_user.id`).
 """
 
-from fastapi import APIRouter, Depends, status
+from typing import Optional
+from fastapi import APIRouter, Depends, Query, status
 
 from schemas.deficiency import BayesianUpdateRequest, DeficiencyPredictRequest
 from services.deficiency_service import DeficiencyService
@@ -11,6 +12,26 @@ from utils.auth_deps import AuthenticatedUser, get_current_user
 from utils.helpers import standard_response
 
 router = APIRouter(prefix="/deficiency", tags=["ML Deficiency Detection"])
+
+
+@router.get(
+    "/readiness",
+    summary="Inspect Available User Data Sources Before Deficiency Analysis",
+)
+def get_deficiency_data_readiness(
+    diary_date: Optional[str] = Query(
+        default=None,
+        description="Optional YYYY-MM-DD food diary observation date (defaults to today UTC).",
+    ),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    """Return read-only availability summary across Profile, Food Diary, Symptoms, and Blood Reports."""
+    readiness = DeficiencyService.get_data_readiness(current_user, diary_date=diary_date)
+    return standard_response(
+        status="success",
+        message="User deficiency data readiness retrieved successfully",
+        data=readiness,
+    )
 
 
 @router.post(

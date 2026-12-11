@@ -15,6 +15,7 @@ import HealthProfile from './pages/HealthProfile';
 import FoodDiary from './pages/FoodDiary';
 import SymptomAssessment from './pages/SymptomAssessment';
 import BloodReports from './pages/BloodReports';
+import DeficiencyAnalysis from './pages/DeficiencyAnalysis';
 import Recommendations from './pages/Recommendations';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
@@ -59,6 +60,7 @@ export default function App() {
                   <Route path="/food-diary" element={<FoodDiary />} />
                   <Route path="/symptom-assessment" element={<SymptomAssessment />} />
                   <Route path="/blood-reports" element={<BloodReports />} />
+                  <Route path="/deficiency-analysis" element={<DeficiencyAnalysis />} />
                   <Route path="/recommendations" element={<Recommendations />} />
                 </Route>
               </Route>

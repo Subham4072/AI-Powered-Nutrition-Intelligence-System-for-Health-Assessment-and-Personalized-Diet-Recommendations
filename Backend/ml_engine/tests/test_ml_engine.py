@@ -574,6 +574,175 @@ class TestFastAPIDeficiencyRoutes(unittest.TestCase):
             resp_400 = self.client.get("/api/deficiency/results/bad-id")
             self.assertEqual(resp_400.status_code, 400)
 
+    def test_optional_input_scenarios_a_through_e_and_lineage(self):
+        app.dependency_overrides[get_current_user] = lambda: self.user_a
+
+        empty_diary = {
+            "date": "2026-12-10",
+            "meals": [],
+            "summary": {"total_entries": 0, "calories": 0.0, "protein": 0.0, "micronutrients": {}},
+        }
+        profile_dob_other = {
+            "age": None,
+            "dob": "1996-05-15",
+            "gender": "Other",
+            "height": 170.0,
+            "weight": 65.0,
+            "dietary_preference": "Vegetarian",
+        }
+        empty_profile = {
+            "age": None,
+            "dob": None,
+            "gender": None,
+            "height": None,
+            "weight": None,
+            "dietary_preference": None,
+        }
+        symptoms_active = [
+            {
+                "id": "assess-a",
+                "assessment_date": "2026-12-10",
+                "selected_categories": ["fatigue"],
+                "no_symptoms_reported": False,
+                "fatigue_responses": {"q1": "Always"},
+            }
+        ]
+        confirmed_rep = {
+            "id": "rep-conf-1",
+            "user_id": self.user_a.id,
+            "processing_status": "confirmed",
+            "vitamin_d": 12.5,
+            "units": {"vitamin_d": "ng/mL"},
+        }
+        # 3 entries all in Breakfast -> still MUST be partial_day_intake, plus explicit zero B12 vs missing Vit D
+        single_meal_three_items_diary = {
+            "date": "2026-12-10",
+            "meals": [
+                {"id": "meal-breakfast", "meal": "Breakfast", "items": [{"id": "1"}, {"id": "2"}, {"id": "3"}]}
+            ],
+            "summary": {
+                "total_entries": 3,
+                "calories": 650.0,
+                "protein": 18.0,
+                "macros": {
+                    "calories": {"total": 650.0, "status": "complete"},
+                    "protein": {"total": 18.0, "status": "complete"},
+                },
+                "micronutrients": {
+                    "iron": {"total": 4.2, "unit": "mg", "status": "complete"},
+                    "calcium": {"total": 180.0, "unit": "mg", "status": "complete"},
+                    "vitamin_d": {"total": None, "unit": "mcg", "status": "unavailable"},
+                    "vitamin_b12": {"total": 0.0, "unit": "mcg", "status": "complete"},  # explicit 0!
+                },
+            },
+        }
+        full_three_meal_diary = {
+            **single_meal_three_items_diary,
+            "meals": [
+                {"id": "m1", "meal": "Breakfast", "items": [{"id": "1"}]},
+                {"id": "m2", "meal": "Lunch", "items": [{"id": "2"}]},
+                {"id": "m3", "meal": "Dinner", "items": [{"id": "3"}]},
+            ],
+        }
+
+        # Scenario E: Insufficient data -> HTTP 422 & readiness False
+        with (
+            patch("services.deficiency_service.HealthService.get_profile", return_value=empty_profile),
+            patch("services.deficiency_service.NutritionService.get_food_diary", return_value=empty_diary),
+            patch("services.deficiency_service.SymptomService.get_assessments", return_value=[]),
+            patch("services.deficiency_service.ReportService.get_reports", return_value=[]),
+        ):
+            r_ready = self.client.get("/api/deficiency/readiness")
+            self.assertEqual(r_ready.status_code, 200)
+            self.assertFalse(r_ready.json()["data"]["can_run_prediction"])
+            self.assertEqual(r_ready.json()["data"]["data_availability"], "insufficient_data")
+
+            r_422 = self.client.post("/api/deficiency/predict", json={"use_saved_data": True})
+            self.assertEqual(r_422.status_code, 422)
+            self.assertEqual(r_422.json()["detail"]["data_availability"], "insufficient_data")
+
+            # Invalid bounds -> HTTP 422
+            r_bad = self.client.post("/api/deficiency/predict", json={"age": -5, "fatigue_score": 2})
+            self.assertEqual(r_bad.status_code, 422)
+
+        # Scenario A: Symptoms Only (no Food Diary, no Blood Reports, DOB age + non-binary gender)
+        with (
+            patch("services.deficiency_service.get_authed_supabase_client", return_value=FakeSupabaseClient(self.fake_db)),
+            patch("services.deficiency_service.HealthService.get_profile", return_value=profile_dob_other),
+            patch("services.deficiency_service.NutritionService.get_food_diary", return_value=empty_diary),
+            patch("services.deficiency_service.SymptomService.get_assessments", return_value=symptoms_active),
+            patch("services.deficiency_service.ReportService.get_reports", return_value=[]),
+        ):
+            r_a = self.client.post("/api/deficiency/predict", json={"use_saved_data": True})
+            self.assertEqual(r_a.status_code, 200)
+            d_a = r_a.json()["data"]
+            self.assertEqual(d_a["data_availability"], "symptoms_only")
+            self.assertFalse(d_a["dietary_data_available"])
+            self.assertFalse(d_a["blood_report_available"])
+            self.assertEqual(d_a["prediction_reliability"], "limited_data_experimental")
+            self.assertGreaterEqual(d_a["feature_values_used"]["age"], 29.0)
+            # All 6 dietary features + unselected symptom categories + Other gender imputed cleanly
+            self.assertIn("iron_mg", d_a["imputed_features"])
+            self.assertIn("hair_loss_score", d_a["imputed_features"])  # unselected != denied
+            self.assertEqual(d_a["feature_values_used"]["fatigue_score"], 3.0)
+            self.assertTrue(any("not a validated symptom-only diagnostic model" in w for w in d_a["warnings"]))
+
+        # Scenario B: Symptoms + Partial Food Diary (3 entries in 1 meal STILL partial; explicit zero B12 preserved; missing Vit D imputed)
+        with (
+            patch("services.deficiency_service.get_authed_supabase_client", return_value=FakeSupabaseClient(self.fake_db)),
+            patch("services.deficiency_service.HealthService.get_profile", return_value={"age": 31, "gender": "Female"}),
+            patch("services.deficiency_service.NutritionService.get_food_diary", return_value=single_meal_three_items_diary),
+            patch("services.deficiency_service.SymptomService.get_assessments", return_value=symptoms_active),
+            patch("services.deficiency_service.ReportService.get_reports", return_value=[]),
+        ):
+            r_b = self.client.post("/api/deficiency/predict", json={"use_saved_data": True})
+            self.assertEqual(r_b.status_code, 200)
+            d_b = r_b.json()["data"]
+            self.assertEqual(d_b["data_availability"], "symptoms_and_food_diary")
+            self.assertEqual(d_b["observation_metadata"]["food_diary"]["completeness_status"], "partial_day_intake")
+            # Explicit 0.0 mcg Vitamin B12 is NOT imputed, whereas unavailable Vitamin D IS imputed!
+            self.assertNotIn("vitamin_b12_mcg", d_b["imputed_features"])
+            self.assertEqual(d_b["feature_values_used"]["vitamin_b12_mcg"], 0.0)
+            self.assertIn("vitamin_d_iu", d_b["imputed_features"])
+            lineage_map = {item["feature"]: item for item in d_b["observation_metadata"]["feature_lineage"]}
+            self.assertEqual(lineage_map["vitamin_b12_mcg"]["availability_status"], "explicit_zero")
+            self.assertEqual(lineage_map["vitamin_d_iu"]["availability_status"], "unavailable_in_logged_foods")
+
+        # Scenario C: Symptoms + Confirmed Blood Reports (empty Food Diary)
+        with (
+            patch("services.deficiency_service.get_authed_supabase_client", return_value=FakeSupabaseClient(self.fake_db)),
+            patch("services.deficiency_service.HealthService.get_profile", return_value={"age": 31, "gender": "Female"}),
+            patch("services.deficiency_service.NutritionService.get_food_diary", return_value=empty_diary),
+            patch("services.deficiency_service.SymptomService.get_assessments", return_value=symptoms_active),
+            patch("services.deficiency_service.ReportService.get_reports", return_value=[confirmed_rep]),
+        ):
+            r_c = self.client.post("/api/deficiency/predict", json={"use_saved_data": True})
+            self.assertEqual(r_c.status_code, 200)
+            d_c = r_c.json()["data"]
+            self.assertEqual(d_c["data_availability"], "symptoms_and_blood_reports")
+            self.assertFalse(d_c["dietary_data_available"])
+            self.assertTrue(d_c["blood_report_available"])
+            self.assertEqual(d_c["blood_report_id"], "rep-conf-1")
+            self.assertEqual(d_c["bayesian_updates"]["targets_updated_count"], 1)
+
+        # Scenario D: All Data Available (full 3-meal diary + confirmed report + explicit no-symptoms assessment)
+        no_sym_assess = [{"id": "assess-none", "assessment_date": "2026-12-10", "selected_categories": [], "no_symptoms_reported": True}]
+        with (
+            patch("services.deficiency_service.get_authed_supabase_client", return_value=FakeSupabaseClient(self.fake_db)),
+            patch("services.deficiency_service.HealthService.get_profile", return_value={"age": 31, "gender": "Female"}),
+            patch("services.deficiency_service.NutritionService.get_food_diary", return_value=full_three_meal_diary),
+            patch("services.deficiency_service.SymptomService.get_assessments", return_value=no_sym_assess),
+            patch("services.deficiency_service.ReportService.get_reports", return_value=[confirmed_rep]),
+        ):
+            r_d = self.client.post("/api/deficiency/predict", json={"use_saved_data": True})
+            self.assertEqual(r_d.status_code, 200)
+            d_d = r_d.json()["data"]
+            self.assertEqual(d_d["data_availability"], "all_data_available")
+            self.assertEqual(d_d["prediction_reliability"], "multi_source_experimental_unvalidated")
+            self.assertEqual(d_d["observation_metadata"]["food_diary"]["completeness_status"], "multi_meal_single_day_recorded")
+            self.assertNotIn("fatigue_score", d_d["imputed_features"])
+            self.assertEqual(d_d["feature_values_used"]["fatigue_score"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

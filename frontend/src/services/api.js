@@ -102,6 +102,8 @@ async function request(endpoint, options = {}, retryOn401 = true) {
           .join('; ');
       } else if (typeof data?.detail === 'string' && data.detail.trim()) {
         errorMessage = data.detail;
+      } else if (typeof data?.detail?.message === 'string' && data.detail.message.trim()) {
+        errorMessage = data.detail.message;
       } else if (typeof data?.message === 'string' && data.message.trim()) {
         errorMessage = data.message;
       }
@@ -320,6 +322,17 @@ export const bloodReportsAPI = {
 
 export const recommendationsAPI = {
   get: () => api.get('/api/recommendations'),
+};
+
+export const deficiencyAPI = {
+  getReadiness: (dateStr) =>
+    api.get('/api/deficiency/readiness', dateStr ? { diary_date: dateStr } : null),
+  predict: (payload = {}) => api.post('/api/deficiency/predict', payload),
+  listResults: () => api.get('/api/deficiency/results'),
+  getResult: (resultId) => api.get(`/api/deficiency/results/${encodeURIComponent(resultId)}`),
+  getExplanations: (resultId) =>
+    api.get(`/api/deficiency/explanations/${encodeURIComponent(resultId)}`),
+  updateBloodEvidence: (payload) => api.post('/api/deficiency/update-blood-evidence', payload),
 };
 
 export default api;

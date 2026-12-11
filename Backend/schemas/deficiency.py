@@ -29,8 +29,8 @@ class DeficiencyPredictRequest(BaseModel):
         description="Compute local TreeSHAP top contributing factors for each target.",
     )
     include_blood_evidence: bool = Field(
-        default=False,
-        description="Optionally apply latest confirmed blood report via Bayesian updating.",
+        default=True,
+        description="Apply latest confirmed blood report via experimental Bayesian updating when available.",
     )
     blood_report_id: Optional[str] = Field(
         default=None,
