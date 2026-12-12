@@ -9,7 +9,7 @@ using the shared `nutrition_calc` utility.
 
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import date as date_cls, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 
@@ -247,6 +247,89 @@ class NutritionService:
         }
 
     @staticmethod
+    def get_food_diary_range(
+        user: AuthenticatedUser,
+        end_date_str: Optional[str] = None,
+        lookback_days: int = 7,
+    ) -> Dict[str, Any]:
+        """
+        Retrieve authenticated user's `public.food_diary` records across a recent
+        window `[end_date - lookback_days + 1 .. end_date]` grouped per calendar day.
+        Does NOT fabricate or average empty days.
+        """
+        lookback = max(1, min(int(lookback_days), 14))
+        end_clean = (end_date_str or datetime.now(timezone.utc).date().isoformat())[:10]
+        try:
+            end_dt = date_cls.fromisoformat(end_clean)
+        except ValueError:
+            end_dt = datetime.now(timezone.utc).date()
+            end_clean = end_dt.isoformat()
+
+        start_dt = end_dt - timedelta(days=lookback - 1)
+        start_clean = start_dt.isoformat()
+
+        supabase = get_authed_supabase_client(user.access_token)
+        try:
+            res = (
+                supabase.from_("food_diary")
+                .select("*")
+                .eq("user_id", user.id)
+                .gte("consumed_at", start_clean)
+                .lte("consumed_at", end_clean)
+                .order("consumed_at", desc=False)
+                .order("created_at", desc=False)
+                .execute()
+            )
+            rows = [_format_entry(r) for r in (res.data or [])]
+        except Exception as exc:
+            err_msg = str(exc)
+            logger.error(f"[FoodDiary] Failed range query for {user.id}: {err_msg}")
+            _raise_if_schema_or_auth_error(err_msg)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to retrieve multi-day food diary entries.",
+            )
+
+        by_date: Dict[str, List[Dict[str, Any]]] = {}
+        for row in rows:
+            d_key = str(row.get("consumed_at") or end_clean)[:10]
+            by_date.setdefault(d_key, []).append(row)
+
+        daily_records: List[Dict[str, Any]] = []
+        for d_key in sorted(by_date.keys()):
+            day_rows = by_date[d_key]
+            grouped: Dict[str, List[Dict[str, Any]]] = {m: [] for m in MEAL_ORDER}
+            for r in day_rows:
+                cat = r["meal_type"]
+                grouped.setdefault(cat, []).append(r)
+            meal_groups = [
+                {
+                    "id": f"meal-{cat.lower().replace(' ', '-')}",
+                    "meal": cat,
+                    "items": grouped[cat],
+                }
+                for cat in grouped
+                if len(grouped[cat]) > 0
+            ]
+            daily_records.append(
+                {
+                    "date": d_key,
+                    "entries": day_rows,
+                    "meals": meal_groups,
+                    "summary": compute_daily_nutrition_summary(day_rows),
+                }
+            )
+
+        return {
+            "start_date": start_clean,
+            "end_date": end_clean,
+            "lookback_days": lookback,
+            "recorded_dates": [d["date"] for d in daily_records],
+            "daily_records": daily_records,
+            "total_entries": len(rows),
+        }
+
+    @staticmethod
     def add_entry(entry_data: Dict[str, Any], user: AuthenticatedUser) -> Dict[str, Any]:
         """
         Calculate proportional nutrients (when reference nutrition is present) and insert
@@ -339,6 +422,15 @@ class NutritionService:
             "protein": float(protein) if protein is not None else None,
             "carbohydrates": float(carbohydrates) if carbohydrates is not None else None,
             "fats": float(fat) if fat is not None else None,
+            "fiber": float(calc["fiber"]) if isinstance(reference, dict) and calc.get("fiber") is not None else (
+                float(entry_data["fiber"]) if entry_data.get("fiber") is not None else None
+            ),
+            "sugar": float(calc["sugar"]) if isinstance(reference, dict) and calc.get("sugar") is not None else (
+                float(entry_data["sugar"]) if entry_data.get("sugar") is not None else None
+            ),
+            "saturated_fat": float(calc["saturated_fat"]) if isinstance(reference, dict) and calc.get("saturated_fat") is not None else (
+                float(entry_data["saturated_fat"]) if entry_data.get("saturated_fat") is not None else None
+            ),
             "micronutrients": micros_payload,
             "consumed_at": consumed_at,
             "consumed_timestamp": now_iso,
@@ -367,6 +459,9 @@ class NutritionService:
                     "protein": payload["protein"],
                     "carbohydrates": payload["carbohydrates"],
                     "fats": payload["fats"],
+                    "fiber": payload["fiber"],
+                    "sugar": payload["sugar"],
+                    "saturated_fat": payload["saturated_fat"],
                     "consumed_at": payload["consumed_at"],
                 }
                 try:

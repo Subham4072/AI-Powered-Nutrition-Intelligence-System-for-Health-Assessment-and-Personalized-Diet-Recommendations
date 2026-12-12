@@ -14,6 +14,7 @@ import {
   HelpCircle,
   History,
   Info,
+  Layers,
   Loader2,
   Minus,
   RefreshCw,
@@ -58,8 +59,21 @@ const SHORT_NUTRIENT_LABELS = {
   def_vitamin_c: 'Vitamin C',
   def_zinc: 'Zinc',
   def_magnesium: 'Magnesium',
-  def_folate_b9: 'Folate (B9)',
+  def_folate_b9: 'Folate (Vitamin B9)',
   def_vitamin_a: 'Vitamin A',
+};
+
+const TARGET_SUPPORTING_FEATURES = {
+  def_iron: ['iron_mg', 'gender_female', 'fatigue_score'],
+  def_vitamin_d: ['vitamin_d_iu', 'muscle_weakness_score'],
+  def_vitamin_b12: ['vitamin_b12_mcg', 'fatigue_score', 'mood_changes_score'],
+  def_calcium: ['calcium_mg', 'muscle_weakness_score'],
+  def_protein: ['protein_g', 'hair_loss_score', 'muscle_weakness_score'],
+  def_vitamin_c: ['calories', 'skin_issues_score'],
+  def_zinc: ['protein_g', 'hair_loss_score'],
+  def_magnesium: ['calories', 'muscle_weakness_score'],
+  def_folate_b9: ['iron_mg', 'fatigue_score'],
+  def_vitamin_a: ['calories', 'skin_issues_score'],
 };
 
 const DATA_AVAILABILITY_LABELS = {
@@ -70,6 +84,11 @@ const DATA_AVAILABILITY_LABELS = {
   food_diary_and_blood_reports: 'Food Diary + Blood Reports',
   food_diary_only: 'Food Diary Only (Limited Data)',
   insufficient_data: 'Insufficient Data',
+};
+
+const ANALYSIS_MODE_LABELS = {
+  comprehensive_data_analysis: 'Comprehensive Data Analysis',
+  limited_data_analysis: 'Limited Data Analysis',
 };
 
 const RELIABILITY_LABELS = {
@@ -152,6 +171,7 @@ export default function DeficiencyAnalysis() {
   const { showToast } = useToast();
 
   const [diaryDate, setDiaryDate] = useState(() => getLocalDateIso());
+  const [lookbackDays, setLookbackDays] = useState(1);
   const [readiness, setReadiness] = useState(null);
   const [history, setHistory] = useState([]);
   const [activeAnalysis, setActiveAnalysis] = useState(null);
@@ -160,7 +180,6 @@ export default function DeficiencyAnalysis() {
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isRunningAnalysis, setIsRunningAnalysis] = useState(false);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
-  const [showLineage, setShowLineage] = useState(false);
 
   const [pageError, setPageError] = useState(null);
   const [validation422, setValidation422] = useState(null);
@@ -214,7 +233,7 @@ export default function DeficiencyAnalysis() {
     setPageError(null);
     try {
       const [readyRes, listRes] = await Promise.allSettled([
-        deficiencyAPI.getReadiness(diaryDate),
+        deficiencyAPI.getReadiness(diaryDate, lookbackDays),
         deficiencyAPI.listResults(),
       ]);
 
@@ -243,7 +262,7 @@ export default function DeficiencyAnalysis() {
     } finally {
       setIsInitialLoading(false);
     }
-  }, [diaryDate]);
+  }, [diaryDate, lookbackDays]);
 
   useEffect(() => {
     loadReadinessAndHistory();
@@ -259,6 +278,7 @@ export default function DeficiencyAnalysis() {
       const res = await deficiencyAPI.predict({
         use_saved_data: true,
         diary_date: diaryDate,
+        lookback_days: lookbackDays,
         include_shap: true,
         include_blood_evidence: true,
         save_result: true,
@@ -273,14 +293,14 @@ export default function DeficiencyAnalysis() {
         showToast({
           title: 'Experimental Analysis Complete',
           message:
+            ANALYSIS_MODE_LABELS[result.analysis_mode] ||
             DATA_AVAILABILITY_LABELS[result.data_availability] ||
             'Deficiency risk scores updated from your available health data.',
           type: 'success',
         });
       }
-      // Refresh readiness snapshot cleanly
       deficiencyAPI
-        .getReadiness(diaryDate)
+        .getReadiness(diaryDate, lookbackDays)
         .then((r) => setReadiness(r?.data || null))
         .catch(() => {});
     } catch (err) {
@@ -317,7 +337,6 @@ export default function DeficiencyAnalysis() {
     }
   };
 
-  // Derive normalized source cards from either activeAnalysis or pre-flight readiness
   const sourceCards = useMemo(() => {
     const src = activeAnalysis?.data_sources || {};
     const obs = activeAnalysis?.observation_metadata || {};
@@ -336,7 +355,9 @@ export default function DeficiencyAnalysis() {
     const fdPartial =
       fdAvail &&
       (fdObs?.completeness_status === 'partial_day_intake' ||
-        Object.values(fdObs?.nutrient_availability || {}).some((v) => v === 'unavailable' || v === 'partial'));
+        fdObs?.completeness_status === 'multi_day_partial_only' ||
+        fdObs?.completeness_status === 'multi_day_mixed_complete_and_partial' ||
+        Object.values(fdObs?.micronutrient_availability || {}).some((v) => v?.status === 'unavailable'));
 
     const symAvail = activeAnalysis
       ? Boolean(activeAnalysis.symptom_data_available ?? src.symptom_assessment_available)
@@ -351,8 +372,13 @@ export default function DeficiencyAnalysis() {
     const brAvail = activeAnalysis
       ? Boolean(activeAnalysis.blood_report_available ?? src.blood_report_available)
       : Boolean(readiness?.blood_report_available);
-    const brObs = obs.blood_report || src.blood_report_observation || null;
+    const brObs = obs.blood_report || src.blood_report_observation || readiness?.blood_report_observation || null;
     const brStatus = brObs?.status || readiness?.blood_report_status || (brAvail ? 'confirmed_available' : 'not_provided');
+
+    const fdLabelWindow =
+      fdObs?.window_type === 'multi_day'
+        ? `${fdObs.start_date} to ${fdObs.end_date} (${fdObs.recorded_days_count || 0} logged days)`
+        : `${fdObs?.end_date || diaryDate}`;
 
     return [
       {
@@ -378,8 +404,8 @@ export default function DeficiencyAnalysis() {
         icon: UtensilsCrossed,
         status: !fdAvail ? 'not_provided' : fdPartial ? 'partial' : 'available',
         detail: !fdAvail
-          ? `No food entries logged for ${fdObs?.date || diaryDate}.`
-          : `${fdObs?.date || diaryDate} • ${fdObs?.total_entries || 0} entries (${
+          ? `No food entries logged (${fdLabelWindow}).`
+          : `${fdLabelWindow} • ${fdObs?.total_entries || 0} entries (${
               (fdObs?.logged_meals || []).join(', ') || 'Logged meals'
             })`,
         link: '/food-diary',
@@ -394,7 +420,7 @@ export default function DeficiencyAnalysis() {
           ? 'No completed symptom questionnaire.'
           : symObs?.no_symptoms_reported
             ? `Confirmed no current symptoms (${symObs?.assessment_date || 'Latest'})`
-            : `${(symObs?.selected_categories || []).length} symptom categories (${
+            : `${(symObs?.selected_categories || []).length} categories (${
                 (symObs?.answered_symptom_features || []).length
               } answered, ${(symObs?.unanswered_symptom_features || []).length} unanswered)`,
         link: '/symptom-assessment',
@@ -405,14 +431,14 @@ export default function DeficiencyAnalysis() {
         title: 'Blood Reports',
         icon: FileHeart,
         status: brAvail
-          ? 'available'
+          ? (brObs?.missing_biomarkers?.length > 0 ? 'partial' : 'available')
           : brStatus === 'unconfirmed_only' || brStatus === 'confirmed_without_usable_biomarkers'
             ? 'partial'
             : 'not_provided',
         detail: brAvail
-          ? 'Confirmed laboratory biomarkers applied via experimental Bayesian update.'
+          ? `Confirmed report${brObs?.report_date ? ` (${brObs.report_date})` : ''} applied via Bayesian update.`
           : brStatus === 'unconfirmed_only'
-            ? 'Unconfirmed OCR draft present; confirm report values to include.'
+            ? 'Unconfirmed OCR draft present; confirm values to include.'
             : brObs?.skipped_reason || readiness?.blood_report_note || 'No confirmed blood report attached (optional).',
         link: '/blood-reports',
         linkLabel: brAvail ? 'View Reports' : 'Upload / Confirm (Optional)',
@@ -453,7 +479,24 @@ export default function DeficiencyAnalysis() {
     bayesianUpdates &&
     Array.isArray(bayesianUpdates.biomarkers_parsed) &&
     bayesianUpdates.biomarkers_parsed.length > 0;
-  const lineageList = activeAnalysis?.observation_metadata?.feature_lineage || [];
+
+  const obsMeta = activeAnalysis?.observation_metadata || {};
+  const lineageList = obsMeta.feature_lineage || [];
+  const lineageByFeature = useMemo(() => {
+    const map = {};
+    lineageList.forEach((item) => {
+      map[item.feature] = item;
+    });
+    return map;
+  }, [lineageList]);
+
+  const hpContext = activeAnalysis?.data_sources?.health_profile_context || {};
+  const fdObs = obsMeta.food_diary || activeAnalysis?.data_sources?.food_diary_observation || {};
+  const symObs = obsMeta.symptom_assessment || activeAnalysis?.data_sources?.symptom_observation || {};
+  const brObs = obsMeta.blood_report || activeAnalysis?.data_sources?.blood_report_observation || {};
+  const macroList = Object.entries(fdObs.macro_availability || {});
+  const microList = Object.entries(fdObs.micronutrient_availability || {});
+  const contextual = activeAnalysis?.contextual_data_not_in_ml || {};
 
   return (
     <div className="space-y-6 pb-8">
@@ -480,7 +523,7 @@ export default function DeficiencyAnalysis() {
 
       {/* Header Controls & Action Card */}
       <section className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
           <div className="flex items-start gap-3.5">
             <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#DCFCE7] text-[#166534]">
               <Activity className="h-5 w-5" />
@@ -491,15 +534,15 @@ export default function DeficiencyAnalysis() {
               </h1>
               <p className="mt-0.5 text-xs sm:text-sm text-[#64748B] max-w-2xl">
                 Combines your available Health Profile, Food Diary, Symptom Assessment, and confirmed
-                Blood Reports via FastAPI — missing optional sources are never fabricated as zeros.
+                Blood Reports — clearly separating direct user inputs from imputed features.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <label className="inline-flex items-center gap-2 rounded-xl bg-[#F8FAF7] border border-slate-200 px-3 py-2 text-xs font-medium text-[#1E293B]">
               <Calendar className="h-4 w-4 text-[#166534]" />
-              <span>Diary Date:</span>
+              <span>End Date:</span>
               <input
                 type="date"
                 value={diaryDate}
@@ -509,11 +552,25 @@ export default function DeficiencyAnalysis() {
               />
             </label>
 
+            <label className="inline-flex items-center gap-2 rounded-xl bg-[#F8FAF7] border border-slate-200 px-3 py-2 text-xs font-medium text-[#1E293B]">
+              <Clock className="h-4 w-4 text-[#166534]" />
+              <select
+                value={lookbackDays}
+                onChange={(e) => setLookbackDays(Number(e.target.value))}
+                className="bg-transparent text-xs font-semibold text-[#1E293B] focus:outline-none"
+                aria-label="Food Diary observation window"
+              >
+                <option value={1}>Single Day (1 day)</option>
+                <option value={3}>Recent 3 Days</option>
+                <option value={7}>Recent 7 Days</option>
+              </select>
+            </label>
+
             <button
               type="button"
               onClick={loadReadinessAndHistory}
               disabled={isRunningAnalysis || isInitialLoading}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] hover:bg-slate-50 transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-[#1E293B] hover:bg-slate-50 transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isInitialLoading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
@@ -523,7 +580,7 @@ export default function DeficiencyAnalysis() {
               type="button"
               onClick={handleRunAnalysis}
               disabled={isRunningAnalysis}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#166534] hover:bg-[#14532D] px-4 py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm transition-colors disabled:opacity-60"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#166534] hover:bg-[#14532D] px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow-sm transition-colors disabled:opacity-60"
             >
               {isRunningAnalysis ? (
                 <>
@@ -608,13 +665,13 @@ export default function DeficiencyAnalysis() {
         </section>
       )}
 
-      {/* Section 2: Data Sources Used (Always Visible Before & After Analysis) */}
+      {/* Module Readiness Cards */}
       <section className="space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div>
             <h2 className="text-base font-bold text-[#1E293B]">Data Sources Contributing to Analysis</h2>
             <p className="text-xs text-[#64748B]">
-              Missing optional sources are never fabricated as zero intake or denied symptoms.
+              Optional modules can be omitted cleanly — missing fields are never treated as zero intake or denied symptoms.
             </p>
           </div>
           <span className="inline-flex items-center rounded-full bg-[#F8FAF7] border border-slate-200 px-3 py-1 text-xs font-semibold text-[#1E293B]">
@@ -660,7 +717,7 @@ export default function DeficiencyAnalysis() {
         </div>
       </section>
 
-      {/* Loading or Empty State */}
+      {/* Loading / Empty / Result Content */}
       {isInitialLoading ? (
         <section className="rounded-2xl bg-white p-10 border border-slate-200/70 shadow-sm flex flex-col items-center justify-center text-center gap-3">
           <Loader2 className="h-8 w-8 animate-spin text-[#166534]" />
@@ -688,7 +745,7 @@ export default function DeficiencyAnalysis() {
         </section>
       ) : (
         <>
-          {/* Section 1: Analysis Overview & Risk Chart */}
+          {/* Section 1: Analysis Overview */}
           <section className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm space-y-5">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 pb-4">
               <div className="space-y-1">
@@ -696,16 +753,21 @@ export default function DeficiencyAnalysis() {
                   <h2 className="text-base sm:text-lg font-bold text-[#1E293B]">
                     Analysis Overview
                   </h2>
-                  {activeAnalysis.prediction_reliability === 'limited_data_experimental' && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                      <AlertTriangle className="h-3 w-3" />
-                      Limited Input Data
-                    </span>
-                  )}
-                  <span className="inline-flex items-center rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-semibold text-[#166534]">
+                  <span
+                    className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                      activeAnalysis.analysis_mode === 'comprehensive_data_analysis'
+                        ? 'bg-[#DCFCE7] text-[#166534] border-[#10B981]/30'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                    }`}
+                  >
+                    {ANALYSIS_MODE_LABELS[activeAnalysis.analysis_mode] ||
+                      (activeAnalysis.prediction_reliability === 'limited_data_experimental'
+                        ? 'Limited Data Analysis'
+                        : 'Experimental Analysis')}
+                  </span>
+                  <span className="inline-flex items-center rounded-full bg-[#F8FAF7] border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#1E293B]">
                     {DATA_AVAILABILITY_LABELS[activeAnalysis.data_availability] ||
-                      activeAnalysis.data_availability ||
-                      'Experimental Estimate'}
+                      activeAnalysis.data_availability}
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-4 text-xs text-[#64748B]">
@@ -717,16 +779,17 @@ export default function DeficiencyAnalysis() {
                     Sources Used: <strong className="text-[#1E293B]">{sourcesUsedCount} / 4</strong>
                   </span>
                   <span>
-                    Reliability:{' '}
+                    Validity:{' '}
                     <strong className="text-[#1E293B]">
                       {RELIABILITY_LABELS[activeAnalysis.prediction_reliability] ||
                         activeAnalysis.prediction_reliability}
                     </strong>
                   </span>
                   <span>
-                    Imputed Features:{' '}
+                    Direct vs Imputed Features:{' '}
                     <strong className="text-[#1E293B]">
-                      {(activeAnalysis.imputed_features || []).length} / 13
+                      {13 - (activeAnalysis.imputed_features || []).length} Direct /{' '}
+                      {(activeAnalysis.imputed_features || []).length} Imputed
                     </strong>
                   </span>
                 </div>
@@ -739,13 +802,9 @@ export default function DeficiencyAnalysis() {
               )}
             </div>
 
-            {/* Clean Overview Bar Chart */}
             <div className="w-full h-64">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={chartData}
-                  margin={{ top: 8, right: 16, left: 0, bottom: 20 }}
-                >
+                <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 20 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
                   <XAxis
                     dataKey="name"
@@ -755,11 +814,7 @@ export default function DeficiencyAnalysis() {
                     interval={0}
                     height={48}
                   />
-                  <YAxis
-                    domain={[0, 100]}
-                    tick={{ fontSize: 11, fill: '#475569' }}
-                    unit="%"
-                  />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: '#475569' }} unit="%" />
                   <Tooltip
                     formatter={(val) => [`${val}% (Experimental Score)`, 'Model Output']}
                     contentStyle={{
@@ -785,7 +840,296 @@ export default function DeficiencyAnalysis() {
             </div>
           </section>
 
-          {/* Section 3: Nutritional Deficiency Results (All 10 Targets) */}
+          {/* Section 2: INPUT DATA SUMMARY (Visible by Default) */}
+          <section className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Layers className="h-5 w-5 text-[#166534]" />
+                <div>
+                  <h2 className="text-base font-bold text-[#1E293B]">
+                    Input Data Summary (Available vs. Optional / Imputed &amp; Contextual Data)
+                  </h2>
+                  <p className="text-xs text-[#64748B]">
+                    Exact breakdown of user-provided inputs, missing/imputed model features, and contextual data preserved outside the 13-feature Random Forest.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* 1. Health Profile Information (ML + Contextual) */}
+              <div className="rounded-xl bg-[#F8FAF7] border border-slate-200/80 p-4 space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#166534]">
+                  Health Profile (Demographics &amp; Context)
+                </h3>
+                {activeAnalysis.health_profile_available ? (
+                  <div className="grid grid-cols-2 gap-2 text-xs text-slate-700">
+                    <div>
+                      <span className="text-slate-500">Age / DOB:</span>{' '}
+                      <strong>
+                        {hpContext.age ?? 'Missing'}
+                        {hpContext.dob ? ` (${hpContext.dob})` : ''}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Gender:</span>{' '}
+                      <strong>{hpContext.gender || 'Missing'}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Height / Weight:</span>{' '}
+                      <strong>
+                        {hpContext.height_cm ? `${hpContext.height_cm} cm` : '—'} /{' '}
+                        {hpContext.weight_kg ? `${hpContext.weight_kg} kg` : '—'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">BMI:</span>{' '}
+                      <strong>
+                        {hpContext.bmi ? `${hpContext.bmi} (${hpContext.bmi_category || ''})` : '—'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Diet:</span>{' '}
+                      <strong>{hpContext.dietary_preference || '—'}</strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Goal / Activity:</span>{' '}
+                      <strong>
+                        {[hpContext.health_goal, hpContext.activity_level].filter(Boolean).join(' • ') || '—'}
+                      </strong>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-slate-500">Medical Conditions:</span>{' '}
+                      <strong>
+                        {(hpContext.medical_conditions || []).length > 0
+                          ? hpContext.medical_conditions.join(', ')
+                          : 'None recorded'}
+                      </strong>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-slate-500">Health Concerns:</span>{' '}
+                      <strong>
+                        {(hpContext.health_concerns || []).length > 0
+                          ? hpContext.health_concerns.join(', ')
+                          : 'None recorded'}
+                      </strong>
+                    </div>
+                    <div className="col-span-2">
+                      <span className="text-slate-500">Allergies / Restrictions:</span>{' '}
+                      <strong>
+                        {[...(hpContext.allergies || []), ...(hpContext.restrictions || [])].length > 0
+                          ? [...(hpContext.allergies || []), ...(hpContext.restrictions || [])].join(', ')
+                          : 'None recorded'}
+                      </strong>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-600">
+                    Health Profile demographics unavailable. `age` and `gender_female` were median-imputed.
+                  </p>
+                )}
+              </div>
+
+              {/* 2. Symptom Assessment + Blood Report Snapshot */}
+              <div className="space-y-4">
+                <div className="rounded-xl bg-[#F8FAF7] border border-slate-200/80 p-4 space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#166534]">
+                    Symptom Assessment Responses
+                  </h3>
+                  {activeAnalysis.symptom_data_available ? (
+                    <div className="text-xs text-slate-700 space-y-1">
+                      <p>
+                        <strong>Status:</strong>{' '}
+                        {symObs.no_symptoms_reported
+                          ? 'Explicitly confirmed NO current symptoms (all 5 modeled scores = 0)'
+                          : `Selected ${(symObs.selected_categories || []).join(', ') || 'categories'}`}
+                      </p>
+                      {!symObs.no_symptoms_reported && (
+                        <>
+                          <p>
+                            <strong>Answered:</strong>{' '}
+                            {(symObs.answered_symptom_features || []).join(', ') || 'None'}
+                          </p>
+                          <p>
+                            <strong>Unanswered / Missing:</strong>{' '}
+                            {(symObs.unanswered_symptom_features || []).join(', ') || 'None'}
+                          </p>
+                        </>
+                      )}
+                      {symObs.duration_context &&
+                        Object.keys(symObs.duration_context).length > 0 && (
+                          <p>
+                            <strong>Duration Context (not in severity max):</strong>{' '}
+                            {Object.entries(symObs.duration_context)
+                              .map(([k, v]) => `${k}: ${v}`)
+                              .join(', ')}
+                          </p>
+                        )}
+                      {symObs.qualitative_context?.other_symptoms &&
+                        Object.keys(symObs.qualitative_context.other_symptoms).length > 0 && (
+                          <p>
+                            <strong>Other Symptoms (Context Only):</strong>{' '}
+                            {JSON.stringify(symObs.qualitative_context.other_symptoms)}
+                          </p>
+                        )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-600">
+                      No completed Symptom Assessment found. All 5 symptom severity features were median-imputed.
+                    </p>
+                  )}
+                </div>
+
+                <div className="rounded-xl bg-[#F8FAF7] border border-slate-200/80 p-4 space-y-1.5">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#166534]">
+                    Confirmed Blood Report Status
+                  </h3>
+                  {activeAnalysis.blood_report_available ? (
+                    <div className="text-xs text-slate-700 space-y-1">
+                      <p>
+                        <strong>Report Date:</strong> {brObs.report_date || 'Not specified'} •{' '}
+                        <strong>Lab:</strong> {brObs.laboratory_name || 'Not specified'}
+                      </p>
+                      <p>
+                        <strong>Available Biomarkers:</strong>{' '}
+                        {(brObs.available_biomarkers || []).join(', ')}
+                      </p>
+                      {(brObs.missing_biomarkers || []).length > 0 && (
+                        <p className="text-amber-800">
+                          <strong>Missing Biomarkers (not treated as normal):</strong>{' '}
+                          {brObs.missing_biomarkers.join(', ')}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-600">
+                      {brObs.skipped_reason || 'No confirmed blood report used (optional).'}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Food Diary Observation Window, Macro & Micronutrient Availability */}
+            <div className="rounded-xl bg-[#F8FAF7] border border-slate-200/80 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[#166534]">
+                  Food Diary Observation ({fdObs.window_type === 'multi_day' ? 'Multi-Day Lookback' : 'Single Day'}:{' '}
+                  {fdObs.start_date} {fdObs.start_date !== fdObs.end_date ? `→ ${fdObs.end_date}` : ''})
+                </h3>
+                <span className="text-[11px] font-semibold text-slate-600">
+                  Status: {fdObs.completeness_status || 'unknown'} • Logged Days:{' '}
+                  {fdObs.recorded_days_count ?? 0}
+                </span>
+              </div>
+
+              {macroList.length > 0 ? (
+                <div className="space-y-3">
+                  <div>
+                    <p className="text-[11px] font-semibold text-slate-600 mb-1.5">
+                      Macronutrient Availability:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {macroList.map(([k, info]) => (
+                        <span
+                          key={k}
+                          className={`inline-flex items-center rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                            info.status === 'unavailable'
+                              ? 'bg-amber-50 border-amber-200 text-amber-800'
+                              : 'bg-white border-slate-200 text-[#1E293B]'
+                          }`}
+                        >
+                          {k}:{' '}
+                          {info.value !== null && info.value !== undefined
+                            ? `${info.value} ${info.unit}${info.status === 'explicit_zero' ? ' (explicit 0)' : ''}`
+                            : 'Unavailable'}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+
+                  {microList.length > 0 && (
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-600 mb-1.5">
+                        Micronutrient Availability (All 18 Tracked Nutrients):
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {microList.map(([k, info]) => (
+                          <span
+                            key={k}
+                            className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-[11px] ${
+                              info.status === 'unavailable'
+                                ? 'bg-amber-50/80 border-amber-200 text-amber-800'
+                                : 'bg-[#DCFCE7]/60 border-[#10B981]/30 text-[#166534] font-medium'
+                            }`}
+                          >
+                            {info.label || k}:{' '}
+                            {info.value !== null && info.value !== undefined
+                              ? `${info.value} ${info.unit}${info.status === 'explicit_zero' ? ' (0)' : ''}`
+                              : 'Unavailable'}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-600">
+                  No Food Diary entries recorded in the selected observation window. Dietary features were median-imputed.
+                </p>
+              )}
+
+              {contextual.health_profile && (
+                <p className="text-[11px] text-[#64748B] pt-1 border-t border-slate-200/70">
+                  <strong>Contextual Data Not Used by ML Model:</strong> Height/Weight/BMI, Dietary Preference, Health Goal, Activity Level, Medical Conditions, Health Concerns, Allergies, Restrictions, Non-model Food Diary Macros (Carbs/Fats/Fiber/Sugar), and Non-modeled Symptom Notes.
+                </p>
+              )}
+            </div>
+
+            {/* 4. All 13 Model Features: Direct vs Imputed Table (Visible by Default) */}
+            {lineageList.length > 0 && (
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="min-w-full text-left text-xs">
+                  <thead className="bg-[#F8FAF7] text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3 font-semibold">ML Model Feature (13)</th>
+                      <th className="py-2.5 px-3 font-semibold">Source Module</th>
+                      <th className="py-2.5 px-3 font-semibold">Normalized Value</th>
+                      <th className="py-2.5 px-3 font-semibold">Unit</th>
+                      <th className="py-2.5 px-3 font-semibold">Availability / Imputation</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {lineageList.map((row) => (
+                      <tr key={row.feature} className="hover:bg-slate-50/70">
+                        <td className="py-2 px-3 font-mono text-[11px] text-[#1E293B]">
+                          {row.feature}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600">{row.source_module}</td>
+                        <td className="py-2 px-3 font-semibold text-[#1E293B]">
+                          {row.normalized_value ?? '—'}
+                        </td>
+                        <td className="py-2 px-3 text-slate-500">{row.model_unit || '—'}</td>
+                        <td className="py-2 px-3">
+                          {row.imputed ? (
+                            <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              Imputed ({row.availability_status})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-semibold text-[#166534]">
+                              {row.availability_status}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Section 3: Ten Nutritional Deficiency Predictions */}
           <section className="space-y-3.5">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <div>
@@ -793,7 +1137,7 @@ export default function DeficiencyAnalysis() {
                   All 10 Nutritional Deficiency Risk Estimates
                 </h2>
                 <p className="text-xs text-[#64748B]">
-                  Click any nutrient card below to inspect its SHAP feature attributions.
+                  Displays model baseline score alongside experimental Bayesian blood-adjusted score when available. Click any card for SHAP attributions.
                 </p>
               </div>
               <span className="text-xs text-[#64748B]">Model v{activeAnalysis.model_version}</span>
@@ -814,12 +1158,20 @@ export default function DeficiencyAnalysis() {
                   pred.imbalance_status === 'extreme_class_imbalance' ||
                   pred.imbalance_status === 'high_class_imbalance';
 
+                const supportFeats = TARGET_SUPPORTING_FEATURES[targetKey] || [];
+                const directSupport = supportFeats.filter(
+                  (f) => lineageByFeature[f] && !lineageByFeature[f].imputed
+                );
+                const imputedSupport = supportFeats.filter(
+                  (f) => lineageByFeature[f] && lineageByFeature[f].imputed
+                );
+
                 return (
                   <button
                     key={targetKey}
                     type="button"
                     onClick={() => setSelectedTarget(targetKey)}
-                    className={`text-left rounded-2xl bg-white p-4 border transition-all shadow-sm flex flex-col justify-between gap-3 ${
+                    className={`text-left rounded-2xl bg-white p-4 border transition-all shadow-sm flex flex-col justify-between gap-2.5 ${
                       isSelected
                         ? 'border-[#166534] ring-2 ring-[#166534]/20'
                         : 'border-slate-200/70 hover:border-[#10B981]'
@@ -837,16 +1189,16 @@ export default function DeficiencyAnalysis() {
                         </span>
                       </div>
 
-                      <div className="flex items-baseline gap-2">
-                        <span className="text-2xl font-extrabold text-[#1E293B]">
+                      <div className="space-y-0.5">
+                        <div className="text-2xl font-extrabold text-[#1E293B]">
                           {pred.risk_percentage !== null && pred.risk_percentage !== undefined
                             ? `${pred.risk_percentage}%`
                             : 'Unavailable'}
-                        </span>
+                        </div>
                         {hasPost && (
-                          <span className="text-xs font-semibold text-[#166534]">
-                            → {(bay.posterior_probability * 100).toFixed(1)}% w/ blood
-                          </span>
+                          <div className="text-xs font-semibold text-[#166534]">
+                            Bayesian Adjusted: {(bay.posterior_probability * 100).toFixed(1)}%
+                          </div>
                         )}
                       </div>
 
@@ -855,6 +1207,17 @@ export default function DeficiencyAnalysis() {
                           Model Threshold: {(pred.decision_threshold * 100).toFixed(0)}%
                         </p>
                       )}
+
+                      <div className="text-[11px] space-y-0.5 text-slate-600">
+                        <p>
+                          <strong>Available Inputs:</strong>{' '}
+                          {directSupport.length > 0 ? directSupport.join(', ') : 'None direct'}
+                        </p>
+                        <p>
+                          <strong>Imputed Inputs:</strong>{' '}
+                          {imputedSupport.length > 0 ? imputedSupport.join(', ') : 'None'}
+                        </p>
+                      </div>
 
                       <div className="flex flex-wrap gap-1 pt-0.5">
                         {isProxy ? (
@@ -887,9 +1250,9 @@ export default function DeficiencyAnalysis() {
             </div>
           </section>
 
-          {/* Section 4 & 5: SHAP Explanation + Experimental Blood Evidence */}
+          {/* Section 4 & 5: SHAP Explanations + Blood Report Summary */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* SHAP Attribution Panel */}
+            {/* SHAP Explanations */}
             <section className="lg:col-span-7 rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
@@ -897,11 +1260,11 @@ export default function DeficiencyAnalysis() {
                     Model Explanation (TreeSHAP Attribution)
                   </h2>
                   <p className="text-xs text-[#64748B] mt-0.5">
-                    Shows which features raised or lowered the model output for{' '}
+                    Explains how the trained Random Forest scored{' '}
                     <strong className="text-[#1E293B]">
                       {SHORT_NUTRIENT_LABELS[selectedTarget]}
                     </strong>{' '}
-                    — reflects model split behavior only, NOT biological causality.
+                    — describes model behavior only, NOT medical causation.
                   </p>
                 </div>
                 {activeAnalysis.shap_metadata?.baseline_type && (
@@ -911,7 +1274,6 @@ export default function DeficiencyAnalysis() {
                 )}
               </div>
 
-              {/* Nutrient Selector Pills */}
               <div className="flex flex-wrap gap-1.5">
                 {TARGET_ORDER.map((tKey) => (
                   <button
@@ -1010,7 +1372,7 @@ export default function DeficiencyAnalysis() {
               )}
             </section>
 
-            {/* Blood Evidence (Experimental Bayesian Updating) Panel */}
+            {/* Blood Report Summary & Experimental Bayesian Updating */}
             <section className="lg:col-span-5 rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm space-y-4">
               <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="flex items-start gap-2.5">
@@ -1019,7 +1381,7 @@ export default function DeficiencyAnalysis() {
                   </div>
                   <div>
                     <h2 className="text-base font-bold text-[#1E293B]">
-                      Blood Evidence &amp; Bayesian Updating
+                      Blood Report Summary &amp; Bayesian Updating
                     </h2>
                     <p className="text-xs text-[#64748B]">
                       Experimental heuristic log-odds adjustments from confirmed laboratory reports
@@ -1031,11 +1393,20 @@ export default function DeficiencyAnalysis() {
 
               {hasBloodUpdates ? (
                 <div className="space-y-3">
-                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
-                    <strong>Basis:</strong>{' '}
-                    {bayesianUpdates.likelihood_basis || 'experimental_heuristic_clinical_bands'} —
-                    heuristic clinical threshold adjustments only; normal serum calcium stays neutral
-                    (LR = 1.0).
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 space-y-1">
+                    <div>
+                      <strong>Basis:</strong>{' '}
+                      {bayesianUpdates.likelihood_basis || 'experimental_heuristic_clinical_bands'}
+                    </div>
+                    {bayesianUpdates.report_date && (
+                      <div>
+                        <strong>Report Date:</strong> {bayesianUpdates.report_date}
+                        {bayesianUpdates.laboratory_name
+                          ? ` • ${bayesianUpdates.laboratory_name}`
+                          : ''}
+                      </div>
+                    )}
+                    <div>Normal serum calcium remains neutral (LR = 1.0).</div>
                   </div>
 
                   <div className="space-y-2">
@@ -1094,25 +1465,13 @@ export default function DeficiencyAnalysis() {
             </section>
           </div>
 
-          {/* Section 6: Visible Data Quality & Reliability Warnings + Lineage */}
-          <section className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-5 w-5 text-amber-600" />
-                <h2 className="text-base font-bold text-[#1E293B]">
-                  Data Quality &amp; Reliability Warnings ({(activeAnalysis.warnings || []).length})
-                </h2>
-              </div>
-
-              {lineageList.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowLineage((v) => !v)}
-                  className="text-xs font-semibold text-[#166534] hover:text-[#10B981] self-start sm:self-auto"
-                >
-                  {showLineage ? 'Hide Feature Lineage Details' : 'Inspect All 13 Feature Sources'}
-                </button>
-              )}
+          {/* Section 6: Visible Warnings */}
+          <section className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200/70 shadow-sm space-y-3">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-600" />
+              <h2 className="text-base font-bold text-[#1E293B]">
+                Data Quality &amp; Reliability Warnings ({(activeAnalysis.warnings || []).length})
+              </h2>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
@@ -1126,47 +1485,6 @@ export default function DeficiencyAnalysis() {
                 </div>
               ))}
             </div>
-
-            {showLineage && lineageList.length > 0 && (
-              <div className="overflow-x-auto border border-slate-200 rounded-xl mt-2">
-                <table className="min-w-full text-left text-xs">
-                  <thead className="bg-[#F8FAF7] text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="py-2.5 px-3 font-semibold">Feature</th>
-                      <th className="py-2.5 px-3 font-semibold">Source Module</th>
-                      <th className="py-2.5 px-3 font-semibold">Value Used</th>
-                      <th className="py-2.5 px-3 font-semibold">Unit</th>
-                      <th className="py-2.5 px-3 font-semibold">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {lineageList.map((row) => (
-                      <tr key={row.feature} className="hover:bg-slate-50/70">
-                        <td className="py-2 px-3 font-mono text-[11px] text-[#1E293B]">
-                          {row.feature}
-                        </td>
-                        <td className="py-2 px-3 text-slate-600">{row.source_module}</td>
-                        <td className="py-2 px-3 font-semibold text-[#1E293B]">
-                          {row.normalized_value ?? '—'}
-                        </td>
-                        <td className="py-2 px-3 text-slate-500">{row.model_unit || '—'}</td>
-                        <td className="py-2 px-3">
-                          {row.imputed ? (
-                            <span className="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                              Imputed ({row.availability_status})
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center rounded-full bg-[#DCFCE7] px-2 py-0.5 text-[10px] font-semibold text-[#166534]">
-                              {row.availability_status}
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
           </section>
         </>
       )}
@@ -1208,8 +1526,8 @@ export default function DeficiencyAnalysis() {
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                     <span className="rounded-md bg-white border border-slate-200 px-2 py-0.5 font-medium text-slate-700">
-                      {DATA_AVAILABILITY_LABELS[item.data_availability] ||
-                        item.data_availability ||
+                      {ANALYSIS_MODE_LABELS[item.analysis_mode] ||
+                        DATA_AVAILABILITY_LABELS[item.data_availability] ||
                         'Saved Analysis'}
                     </span>
                     {item.blood_report_id && (
@@ -1227,4 +1545,3 @@ export default function DeficiencyAnalysis() {
     </div>
   );
 }
-

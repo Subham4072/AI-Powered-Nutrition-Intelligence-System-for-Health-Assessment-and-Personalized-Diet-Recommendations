@@ -325,8 +325,11 @@ export const recommendationsAPI = {
 };
 
 export const deficiencyAPI = {
-  getReadiness: (dateStr) =>
-    api.get('/api/deficiency/readiness', dateStr ? { diary_date: dateStr } : null),
+  getReadiness: (dateStr, lookbackDays = 1) =>
+    api.get('/api/deficiency/readiness', {
+      ...(dateStr ? { diary_date: dateStr } : {}),
+      lookback_days: lookbackDays,
+    }),
   predict: (payload = {}) => api.post('/api/deficiency/predict', payload),
   listResults: () => api.get('/api/deficiency/results'),
   getResult: (resultId) => api.get(`/api/deficiency/results/${encodeURIComponent(resultId)}`),

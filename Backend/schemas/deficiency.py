@@ -22,7 +22,13 @@ class DeficiencyPredictRequest(BaseModel):
     )
     diary_date: Optional[str] = Field(
         default=None,
-        description="Optional YYYY-MM-DD food diary date (defaults to today UTC if omitted).",
+        description="Optional YYYY-MM-DD food diary end/observation date (defaults to today UTC if omitted).",
+    )
+    lookback_days: int = Field(
+        default=1,
+        ge=1,
+        le=14,
+        description="Observation window in days ending at diary_date (1 = single-day, 2-14 = multi-day lookback).",
     )
     include_shap: bool = Field(
         default=True,

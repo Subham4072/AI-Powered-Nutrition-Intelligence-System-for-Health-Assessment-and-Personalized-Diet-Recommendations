@@ -77,7 +77,15 @@ class FakeSupabaseQuery:
         return self
 
     def eq(self, col, val):
-        self.filters.append((col, val))
+        self.filters.append(("eq", col, val))
+        return self
+
+    def gte(self, col, val):
+        self.filters.append(("gte", col, val))
+        return self
+
+    def lte(self, col, val):
+        self.filters.append(("lte", col, val))
         return self
 
     def order(self, col, desc=False):
@@ -88,6 +96,17 @@ class FakeSupabaseQuery:
     def limit(self, n):
         self.limit_n = n
         return self
+
+    def _matches(self, r):
+        for op, c, v in self.filters:
+            rv = r.get(c)
+            if op == "eq" and rv != v:
+                return False
+            if op == "gte" and str(rv or "") < str(v):
+                return False
+            if op == "lte" and str(rv or "") > str(v):
+                return False
+        return True
 
     def execute(self):
         rows = self.db_store.setdefault(self.table_name, [])
@@ -108,12 +127,12 @@ class FakeSupabaseQuery:
         if self.op == "update":
             updated = []
             for r in rows:
-                if all(r.get(c) == v for c, v in self.filters):
+                if self._matches(r):
                     r.update(self.payload)
                     updated.append(dict(r))
             return Resp(updated)
 
-        matched = [dict(r) for r in rows if all(r.get(c) == v for c, v in self.filters)]
+        matched = [dict(r) for r in rows if self._matches(r)]
         if self.order_col:
             matched.sort(key=lambda x: str(x.get(self.order_col) or ""), reverse=self.order_desc)
         if self.limit_n is not None:
@@ -742,6 +761,159 @@ class TestFastAPIDeficiencyRoutes(unittest.TestCase):
             self.assertEqual(d_d["observation_metadata"]["food_diary"]["completeness_status"], "multi_meal_single_day_recorded")
             self.assertNotIn("fatigue_score", d_d["imputed_features"])
             self.assertEqual(d_d["feature_values_used"]["fatigue_score"], 0.0)
+
+    def test_phase1_to_7_regression_fixes_and_multiday_diary(self):
+        from services.nutrition_service import NutritionService
+        from utils.nutrition_calc import TRACKED_MICRONUTRIENTS
+
+        app.dependency_overrides[get_current_user] = lambda: self.user_a
+
+        # 1. Verify Food Diary 18-micronutrient persistence & multi-day range retrieval (with explicit 0 vs missing)
+        all_18_ref_micros = {
+            key: {"amount": 0.0 if key == "vitamin_b12" else (12.0 if key == "iron" else (500.0 if key == "calcium" else (5.0 if key == "vitamin_d" else 10.0))), "unit": unit}
+            for key, _lbl, unit in TRACKED_MICRONUTRIENTS
+        }
+        all_18_ref_micros["vitamin_k"] = {"amount": None, "unit": "mcg"}  # explicitly unavailable!
+        fake_db = {"food_diary": [], "deficiency_predictions": []}
+
+        with patch("services.nutrition_service.get_authed_supabase_client", return_value=FakeSupabaseClient(fake_db)):
+            # Day 1 (2026-12-09): Complete 3-meal day -> 1800 kcal, 75g protein
+            for meal, kcal, prot in [("Breakfast", 500, 20), ("Lunch", 700, 30), ("Dinner", 600, 25)]:
+                NutritionService.add_entry(
+                    {
+                        "food_name": f"Complete {meal}",
+                        "meal_type": meal,
+                        "quantity": 100,
+                        "unit": "g",
+                        "consumed_at": "2026-12-09",
+                        "reference_nutrition": {
+                            "base_quantity": 100.0,
+                            "base_unit": "g",
+                            "calories": kcal,
+                            "protein": prot,
+                            "carbohydrates": 50.0,
+                            "fat": 10.0,
+                            "fiber": 4.0,
+                            "sugar": 3.0,
+                            "saturated_fat": 2.0,
+                            "micronutrients": all_18_ref_micros,
+                        },
+                    },
+                    self.user_a,
+                )
+            # Day 2 (2026-12-10): Partial 1-meal day -> 400 kcal, 10g protein (MUST be excluded from averaging!)
+            NutritionService.add_entry(
+                {
+                    "food_name": "Partial Breakfast",
+                    "meal_type": "Breakfast",
+                    "quantity": 100,
+                    "unit": "g",
+                    "calories": 400.0,
+                    "protein": 10.0,
+                    "consumed_at": "2026-12-10",
+                },
+                self.user_a,
+            )
+
+            rng = NutritionService.get_food_diary_range(self.user_a, end_date_str="2026-12-10", lookback_days=7)
+            self.assertEqual(rng["recorded_dates"], ["2026-12-09", "2026-12-10"])
+            # All 18 micros stored on day 1 entries; vitamin_k remains unavailable while vitamin_b12=0.0
+            day1_micros = rng["daily_records"][0]["summary"]["micronutrients"]
+            self.assertEqual(len(day1_micros), 18)
+            self.assertEqual(day1_micros["vitamin_b12"]["total"], 0.0)
+            self.assertIsNone(day1_micros["vitamin_k"]["total"])
+
+        # 2. Full integrated analysis with:
+        #    - Profile with medical_conditions, health_concerns, allergies, restrictions, BMI
+        #    - Hair loss "Rarely" + "More than 3 months" -> MUST equal 1.0 (NOT 3.0!), "No changes" -> 0.0, "Not applicable" -> skipped
+        #    - Confirmed blood report with unit ONLY inside confirmed_report_data.biomarkers
+        #    - Multi-day lookback_days=7 excluding partial day from daily average!
+        full_profile = {
+            "age": 34,
+            "gender": "Female",
+            "height": 162.0,
+            "weight": 58.0,
+            "bmi": 22.1,
+            "bmi_category": "Normal Weight",
+            "dietary_preference": "Vegetarian",
+            "health_goal": "Overall Health Improvement",
+            "activity_level": "Moderately Active",
+            "medical_conditions": ["Hypothyroidism"],
+            "health_concerns": ["Low Energy"],
+            "food_allergies": ["Peanuts"],
+            "food_restrictions": ["No red meat"],
+        }
+        symptom_regression = [
+            {
+                "id": "assess-reg",
+                "assessment_date": "2026-12-10",
+                "selected_categories": ["hair_loss", "skin_condition", "other_symptoms"],
+                "no_symptoms_reported": False,
+                "hair_loss_responses": {
+                    "hair_excessive_fall": "Rarely",            # 1.0
+                    "hair_thinning": "Not applicable",          # skipped!
+                    "hair_duration": "More than 3 months",      # excluded from max()!
+                },
+                "skin_condition_responses": {
+                    "skin_dryness": "No changes",               # -> 0.0 explicit_zero!
+                    "skin_other_concerns": "Dry knuckles",      # qualitative only!
+                },
+                "other_symptoms": {"other_selected": ["Dizziness"]},
+                "additional_notes": "Occurs occasionally in winter",
+            }
+        ]
+        confirmed_nested_unit_report = {
+            "id": "rep-nested-1",
+            "user_id": self.user_a.id,
+            "processing_status": "confirmed",
+            "report_date": "2026-12-01",
+            "laboratory_name": "Metropolis Labs",
+            "vitamin_d": 35.0,
+            "units": {},  # empty top-level units; verified unit stored in confirmed_report_data!
+            "confirmed_report_data": {
+                "confirmed_at": "2026-12-02T10:00:00Z",
+                "biomarkers": {
+                    "vitamin_d": {"value": 35.0, "display_value": "35.0", "unit": "nmol/L"}
+                },
+            },
+        }
+
+        with (
+            patch("services.deficiency_service.get_authed_supabase_client", return_value=FakeSupabaseClient(fake_db)),
+            patch("services.nutrition_service.get_authed_supabase_client", return_value=FakeSupabaseClient(fake_db)),
+            patch("services.deficiency_service.HealthService.get_profile", return_value=full_profile),
+            patch("services.deficiency_service.SymptomService.get_assessments", return_value=symptom_regression),
+            patch("services.deficiency_service.ReportService.get_reports", return_value=[confirmed_nested_unit_report]),
+        ):
+            r_full = self.client.post(
+                "/api/deficiency/predict",
+                json={"use_saved_data": True, "diary_date": "2026-12-10", "lookback_days": 7},
+            )
+            self.assertEqual(r_full.status_code, 200)
+            data = r_full.json()["data"]
+
+            # Comprehensive analysis mode achieved cleanly when all 4 modules + complete day + all dietary micros exist
+            self.assertEqual(data["analysis_mode"], "comprehensive_data_analysis")
+            # Hair loss MUST be 1.0 ("Rarely"), NOT 3.0 ("More than 3 months")!
+            self.assertEqual(data["feature_values_used"]["hair_loss_score"], 1.0)
+            # Skin issues MUST be 0.0 ("No changes")!
+            self.assertEqual(data["feature_values_used"]["skin_issues_score"], 0.0)
+            # Partial day (2026-12-10, 400 kcal) excluded; complete day (2026-12-09, 1800 kcal) averaged!
+            self.assertEqual(data["feature_values_used"]["calories"], 1800.0)
+            self.assertEqual(data["feature_values_used"]["vitamin_b12_mcg"], 0.0)  # explicit 0.0 preserved
+            fd_obs = data["observation_metadata"]["food_diary"]
+            self.assertEqual(fd_obs["window_type"], "multi_day")
+            self.assertEqual(fd_obs["complete_days_dates"], ["2026-12-09"])
+            self.assertEqual(fd_obs["partial_days_dates"], ["2026-12-10"])
+            self.assertEqual(fd_obs["micronutrient_availability"]["vitamin_k"]["status"], "unavailable")
+            # Profile & qualitative symptom context preserved without entering ML
+            self.assertEqual(data["contextual_data_not_in_ml"]["health_profile"]["medical_conditions"], ["Hypothyroidism"])
+            self.assertEqual(data["observation_metadata"]["symptom_assessment"]["duration_context"]["hair_duration"], "More than 3 months")
+            self.assertEqual(data["contextual_data_not_in_ml"]["symptoms_qualitative"]["additional_notes"], "Occurs occasionally in winter")
+            # Blood report metadata & fallback unit nmol/L applied cleanly
+            self.assertEqual(data["bayesian_updates"]["report_date"], "2026-12-01")
+            self.assertEqual(data["bayesian_updates"]["targets_updated_count"], 1)
+            self.assertIn("hemoglobin", data["bayesian_updates"]["missing_biomarkers"])
 
 
 if __name__ == "__main__":

@@ -4,16 +4,16 @@ Deficiency Detection, SHAP Explainability & Bayesian Evidence FastAPI Service.
 Coordinates:
 1. Optional multi-source feature assembly from existing Supabase-backed services
    (`HealthService`, `NutritionService`, `SymptomService`, `ReportService`) plus
-   optional explicit overrides, tracking full per-feature lineage and units.
-2. Strict optional-input handling across Scenarios A–E:
-   - Scenario A: Symptoms only (Food Diary unavailable -> median-imputed with warnings)
-   - Scenario B: Symptoms + Food Diary (partial vs multi-meal day tracked; zero != missing)
-   - Scenario C: Symptoms + Confirmed Blood Reports (dietary unavailable + Bayesian prior update)
-   - Scenario D: All data available
-   - Scenario E: Insufficient usable data -> HTTP 422 Unprocessable Entity (no fabricated analysis)
-3. Multi-label Random Forest baseline inference + TreeSHAP attribution + experimental
-   heuristic Bayesian blood-biomarker updating.
-4. Row-level persistence strictly scoped by `user_id = current_user.id` in `public.deficiency_predictions`.
+   optional explicit overrides, tracking full per-feature lineage, units, and
+   non-ML contextual attributes.
+2. Multi-day and single-day Food Diary observation window inspection without
+   fabricating missing entries or silently averaging incomplete days with complete days.
+3. Symptom scoring with explicit denial (`Never`/`No changes`/`no_symptoms_reported`)
+   strictly separated from unanswered questions, duration metadata, and free text.
+4. Strict confirmed-only Blood Report Bayesian prior updates preserving `<` operators
+   and reading verified fallback units from `confirmed_report_data`.
+5. Limited Data Analysis vs. Comprehensive Data Analysis modes, returning HTTP 422
+   only when insufficient usable information exists.
 """
 
 from __future__ import annotations
@@ -35,12 +35,14 @@ from ml_engine.prediction.prediction_service import (
     get_loaded_bundle,
     predict_deficiency_risks,
 )
+from schemas.blood_report import BIOMARKER_KEYS
 from services.health_service import HealthService
 from services.nutrition_service import NutritionService
 from services.report_service import ReportService
 from services.supabase_service import get_authed_supabase_client
 from services.symptom_service import SymptomService
 from utils.auth_deps import AuthenticatedUser
+from utils.nutrition_calc import MACRO_SPECS, TRACKED_MICRONUTRIENTS
 
 logger = logging.getLogger("vitanex.deficiency")
 
@@ -77,18 +79,22 @@ SYMPTOM_FEATURE_SET = {
     "mood_changes_score",
 }
 
+# Question IDs that represent timeline/duration or open text rather than frequency/severity
+DURATION_QUESTION_IDS = {"hair_duration"}
+TEXT_QUESTION_IDS = {"skin_other_concerns", "other_custom_text"}
+NOT_APPLICABLE_VALUES = {"not applicable", "n/a", "na"}
+
+# Strictly frequency/severity responses mapped cleanly to 0-3
 SEVERITY_RESPONSE_SCORE = {
     "never": 0.0,
     "none": 0.0,
     "no": 0.0,
+    "no changes": 0.0,
     "minimal": 1.0,
     "rarely": 1.0,
-    "less than one week": 1.0,
     "mild": 1.0,
     "sometimes": 2.0,
     "moderate": 2.0,
-    "1–4 weeks": 2.0,
-    "1-4 weeks": 2.0,
     "slower growth": 2.0,
     "frequently": 3.0,
     "always": 3.0,
@@ -96,9 +102,6 @@ SEVERITY_RESPONSE_SCORE = {
     "severe": 3.0,
     "increased breakage": 3.0,
     "patchy thinning": 3.0,
-    "1–3 months": 3.0,
-    "1-3 months": 3.0,
-    "more than 3 months": 3.0,
 }
 
 
@@ -117,39 +120,66 @@ def _compute_age_from_dob(dob_raw: Any) -> Optional[float]:
 
 
 def _score_symptom_bucket(
-    bucket: Any, is_selected: bool
-) -> Tuple[Optional[float], str]:
+    bucket: Any,
+    is_selected: bool,
+    legacy_items: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Optional[float], str, Dict[str, Any]]:
     """
-    Score a structured symptom bucket without fabricating denials for unselected categories.
+    Score a structured symptom bucket using ONLY severity/frequency questions.
+    Excludes `hair_duration` and free-text fields from severity `max()`, treats
+    `Not applicable` as skipped/N-A rather than `0.0`, and distinguishes explicit denial (`0.0`)
+    from unselected/unanswered (`None`).
 
-    Returns `(score, availability_status)`:
-    - Unselected category without explicit answers -> `(None, "unselected_unanswered")`
-    - Selected category with no answered questions -> `(None, "selected_but_unanswered")`
-    - Answered with only "Never"/"None" -> `(0.0, "explicit_zero")`
-    - Answered with severity -> `(max_score, "available")`
+    Returns `(score, availability_status, extra_context)`.
     """
-    has_bucket_dict = isinstance(bucket, dict) and len(bucket) > 0
-    if not is_selected and not has_bucket_dict:
-        return None, "unselected_unanswered"
-    if not has_bucket_dict:
-        return None, "selected_but_unanswered"
+    merged: Dict[str, Any] = dict(bucket) if isinstance(bucket, dict) else {}
+    for item in legacy_items or []:
+        if isinstance(item, dict) and item.get("id") and item.get("response") is not None:
+            merged.setdefault(str(item["id"]), item["response"])
+
+    extra_context: Dict[str, Any] = {"duration_responses": {}, "text_responses": {}, "not_applicable": []}
+
+    if not is_selected and not merged:
+        return None, "unselected_unanswered", extra_context
+    if not merged:
+        return None, "selected_but_unanswered", extra_context
 
     scores: List[float] = []
-    for val in bucket.values():
+    for q_id, val in merged.items():
+        if q_id in DURATION_QUESTION_IDS:
+            if isinstance(val, str) and val.strip():
+                if val.strip().lower() in NOT_APPLICABLE_VALUES:
+                    extra_context["not_applicable"].append(q_id)
+                else:
+                    extra_context["duration_responses"][q_id] = val.strip()
+            continue
+
+        if q_id in TEXT_QUESTION_IDS:
+            if isinstance(val, str) and val.strip():
+                extra_context["text_responses"][q_id] = val.strip()
+            continue
+
         if isinstance(val, list):
-            if val:
-                scores.append(2.0)
-        elif isinstance(val, str):
+            # Multiselect non-text items (none inside the 5 modeled symptom buckets currently)
+            continue
+
+        if isinstance(val, str):
             norm = val.strip().lower()
+            if not norm:
+                continue
+            if norm in NOT_APPLICABLE_VALUES:
+                extra_context["not_applicable"].append(q_id)
+                continue
             if norm in SEVERITY_RESPONSE_SCORE:
                 scores.append(SEVERITY_RESPONSE_SCORE[norm])
 
     if not scores:
-        return None, "selected_but_unanswered"
+        return None, "selected_but_unanswered", extra_context
+
     max_val = float(max(scores))
     if max_val == 0.0:
-        return 0.0, "explicit_zero"
-    return max_val, "available"
+        return 0.0, "explicit_zero", extra_context
+    return max_val, "available", extra_context
 
 
 def _raise_db_error(exc: Exception, user_id: str, action: str) -> None:
@@ -206,6 +236,7 @@ def _format_prediction_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "result_type": row.get("result_type") or "experimental_predicted_risk_score",
         "clinical_validity": row.get("clinical_validity") or "unvalidated_experimental_baseline",
         "disclaimer": EXPERIMENTAL_DISCLAIMER,
+        "analysis_mode": summary.get("analysis_mode"),
         "input_features": row.get("input_features") or {},
         "imputed_features": imputed_features,
         "missing_features": summary.get("missing_features", imputed_features),
@@ -217,6 +248,8 @@ def _format_prediction_row(row: Dict[str, Any]) -> Dict[str, Any]:
         "health_profile_available": summary.get("health_profile_available"),
         "missing_data_sources": summary.get("missing_data_sources") or data_sources.get("missing_data_sources", []),
         "observation_metadata": summary.get("observation_metadata") or data_sources.get("observation_metadata", {}),
+        "contextual_data_not_in_ml": summary.get("contextual_data_not_in_ml")
+        or data_sources.get("contextual_data_not_in_ml", {}),
         "summary": summary,
         "warnings": row.get("warnings") or [],
         "predictions": row.get("predictions") or {},
@@ -232,27 +265,44 @@ def _format_prediction_row(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _extract_blood_biomarkers_from_report(
     report: Dict[str, Any],
-) -> tuple[Dict[str, Any], Dict[str, str], List[str]]:
+) -> tuple[Dict[str, Any], Dict[str, str], List[str], List[str]]:
+    """
+    Extract confirmed biomarker values, preserving comparison operators (`<`, `>`),
+    preferring top-level `report.units[k]` and falling back strictly to verified
+    `confirmed_report_data.biomarkers[k].unit`. Never guesses units or assumes missing markers are normal.
+    """
     display_vals = report.get("display_values") or {}
     raw_units = dict(report.get("units") or {})
+    confirmed_data = report.get("confirmed_report_data") or {}
+    confirmed_biomarkers = (
+        confirmed_data.get("biomarkers")
+        if isinstance(confirmed_data.get("biomarkers"), dict)
+        else {}
+    )
+
     biomarkers: Dict[str, Any] = {}
     units: Dict[str, str] = {}
     missing_unit_markers: List[str] = []
+    missing_biomarkers: List[str] = []
 
-    for key in ("hemoglobin", "vitamin_d", "vitamin_b12", "serum_iron", "calcium"):
-        disp = display_vals.get(key)
-        raw = report.get(key)
+    for key in BIOMARKER_KEYS:
+        cm = confirmed_biomarkers.get(key) if isinstance(confirmed_biomarkers.get(key), dict) else {}
+        disp = display_vals.get(key) or cm.get("display_value")
+        raw = report.get(key) if report.get(key) is not None else cm.get("value")
         val = str(disp).strip() if (disp is not None and str(disp).strip()) else raw
-        if val is None:
+        if val is None or val == "":
+            missing_biomarkers.append(key)
             continue
-        unit_val = str(raw_units.get(key) or "").strip()
+
+        unit_val = str(raw_units.get(key) or cm.get("unit") or "").strip()
         if not unit_val:
             missing_unit_markers.append(key)
             continue
+
         biomarkers[key] = val
         units[key] = unit_val
 
-    return biomarkers, units, missing_unit_markers
+    return biomarkers, units, missing_unit_markers, missing_biomarkers
 
 
 def _determine_data_availability_and_reliability(
@@ -275,6 +325,213 @@ def _determine_data_availability_and_reliability(
     return "food_diary_only", "limited_data_experimental"
 
 
+def _aggregate_food_diary_observation(
+    day_records: List[Dict[str, Any]],
+    window_type: str,
+    start_date: str,
+    end_date: str,
+    lookback_days: int,
+) -> Tuple[Dict[str, Optional[float]], Dict[str, Any], Dict[str, Any], Dict[str, Any], Optional[str]]:
+    """
+    Compute ML dietary values, full macro availability, full 18-micronutrient availability,
+    and day completeness across single-day or multi-day Food Diary records without ever
+    silently averaging partial days into complete daily averages or fabricating missing nutrients.
+    """
+    non_empty_days = [
+        d for d in day_records if int((d.get("summary") or {}).get("total_entries", 0) or 0) > 0
+    ]
+    recorded_dates = [d["date"] for d in non_empty_days]
+    total_entries = sum(int((d.get("summary") or {}).get("total_entries", 0) or 0) for d in non_empty_days)
+
+    complete_days: List[Dict[str, Any]] = []
+    partial_days: List[Dict[str, Any]] = []
+    meals_by_date: Dict[str, List[str]] = {}
+
+    for d in non_empty_days:
+        logged_meals = [
+            m.get("meal")
+            for m in (d.get("meals") or [])
+            if m.get("meal") and len(m.get("items") or []) > 0
+        ]
+        meals_by_date[d["date"]] = logged_meals
+        main_count = len([m for m in logged_meals if m in ("Breakfast", "Lunch", "Dinner")])
+        if main_count >= 3:
+            complete_days.append(d)
+        else:
+            partial_days.append(d)
+
+    if len(non_empty_days) == 0:
+        comp_status = "no_entries_logged"
+        comp_warning = (
+            f"No Food Diary entries logged for {end_date}"
+            + (f" (or recent {lookback_days}-day window {start_date} to {end_date})" if lookback_days > 1 else "")
+            + "; dietary intake is unavailable and never treated as zero."
+        )
+        obs = {
+            "window_type": window_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "lookback_days": lookback_days,
+            "recorded_days_count": 0,
+            "recorded_dates": [],
+            "complete_days_dates": [],
+            "partial_days_dates": [],
+            "total_entries": 0,
+            "logged_meals": [],
+            "completeness_status": comp_status,
+            "completeness_warning": comp_warning,
+            "macro_availability": {},
+            "micronutrient_availability": {},
+        }
+        return {}, obs, {}, {}, comp_warning
+
+    # Select days used for ML feature aggregation:
+    # In multi-day lookback, NEVER silently average partial days with complete days:
+    # use strictly complete 3-main-meal days if at least 1 complete day exists!
+    if lookback_days > 1 and len(complete_days) > 0:
+        agg_days = complete_days
+        agg_method = "mean_across_complete_days_excluding_partial"
+        if len(partial_days) > 0:
+            comp_status = "multi_day_mixed_complete_and_partial"
+            comp_warning = (
+                f"Multi-day window ({start_date} to {end_date}): {len(complete_days)} complete day(s) "
+                f"averaged for intake ({[d['date'] for d in complete_days]}); {len(partial_days)} partial day(s) "
+                f"({[d['date'] for d in partial_days]}) excluded from averaging to avoid underestimating daily intake."
+            )
+        else:
+            comp_status = "multi_day_complete_days_recorded"
+            comp_warning = None
+    elif lookback_days > 1:
+        # Multi-day lookback, but ALL logged days are partial (<3 main meals)
+        agg_days = partial_days
+        agg_method = "mean_across_partial_days_no_complete_day"
+        comp_status = "multi_day_partial_only"
+        comp_warning = (
+            f"Multi-day window ({start_date} to {end_date}) contains {len(partial_days)} partial day(s) "
+            f"with fewer than 3 main meals and 0 complete days; averaged values underrepresent full 24-hour intake."
+        )
+    else:
+        # Single-day observation
+        d0 = non_empty_days[0]
+        logged_meals = meals_by_date.get(d0["date"], [])
+        agg_days = [d0]
+        agg_method = "single_day_total"
+        if len(complete_days) >= 1:
+            comp_status = "multi_meal_single_day_recorded"
+            comp_warning = (
+                f"Observation reflects a single day ({d0['date']}) with {total_entries} entries across "
+                f"{logged_meals}; individual micronutrient gaps in source foods remain possible."
+            )
+        else:
+            comp_status = "partial_day_intake"
+            comp_warning = (
+                f"Partial-day Food Diary observation on {d0['date']} "
+                f"(logged_meals={logged_meals}, entries={total_entries}). Fewer than all 3 main meals "
+                "(Breakfast, Lunch, Dinner) were logged; single-day totals may underrepresent daily intake."
+            )
+
+    # Aggregate ALL 7 macros + ALL 18 tracked micronutrients across `agg_days` distinguishing 0.0 from None
+    macro_availability: Dict[str, Any] = {}
+    micronutrient_availability: Dict[str, Any] = {}
+    context_macros: Dict[str, Any] = {}
+    context_micros: Dict[str, Any] = {}
+
+    for m_key, m_label, m_unit in MACRO_SPECS:
+        vals: List[float] = []
+        statuses: List[str] = []
+        for d in agg_days:
+            s = d["summary"]
+            macros_dict = s.get("macros") or {}
+            if macros_dict and m_key in macros_dict:
+                v = macros_dict[m_key].get("total")
+                st = macros_dict[m_key].get("status")
+            else:
+                v = s.get(m_key)
+                st = "available" if v is not None else "unavailable"
+            if v is not None and st != "unavailable":
+                vals.append(float(v))
+                statuses.append(st or "available")
+
+        if vals:
+            avg_v = round(sum(vals) / len(vals), 2)
+            st_final = "explicit_zero" if avg_v == 0.0 else (
+                "partial" if any(x == "partial" for x in statuses) else "available"
+            )
+            macro_availability[m_key] = {"value": avg_v, "unit": m_unit, "status": st_final, "days_with_data": len(vals)}
+            context_macros[m_key] = {"value": avg_v, "unit": m_unit, "status": st_final}
+        else:
+            macro_availability[m_key] = {"value": None, "unit": m_unit, "status": "unavailable", "days_with_data": 0}
+            context_macros[m_key] = {"value": None, "unit": m_unit, "status": "unavailable"}
+
+    for micro_key, micro_label, micro_unit in TRACKED_MICRONUTRIENTS:
+        vals = []
+        statuses = []
+        for d in agg_days:
+            micros = (d["summary"].get("micronutrients") or {}).get(micro_key) or {}
+            v = micros.get("total")
+            st = micros.get("status")
+            if v is not None and st != "unavailable":
+                vals.append(float(v))
+                statuses.append(st or "available")
+
+        if vals:
+            avg_v = round(sum(vals) / len(vals), 2)
+            st_final = "explicit_zero" if avg_v == 0.0 else (
+                "partial" if any(x == "partial" for x in statuses) else "available"
+            )
+            micronutrient_availability[micro_key] = {
+                "label": micro_label,
+                "value": avg_v,
+                "unit": micro_unit,
+                "status": st_final,
+                "days_with_data": len(vals),
+            }
+            context_micros[micro_key] = {"label": micro_label, "value": avg_v, "unit": micro_unit, "status": st_final}
+        else:
+            micronutrient_availability[micro_key] = {
+                "label": micro_label,
+                "value": None,
+                "unit": micro_unit,
+                "status": "unavailable",
+                "days_with_data": 0,
+            }
+            context_micros[micro_key] = {"label": micro_label, "value": None, "unit": micro_unit, "status": "unavailable"}
+
+    ml_dietary: Dict[str, Optional[float]] = {
+        "calories": macro_availability["calories"]["value"],
+        "protein_g": macro_availability["protein"]["value"],
+        "iron_mg": micronutrient_availability["iron"]["value"],
+        "calcium_mg": micronutrient_availability["calcium"]["value"],
+        "vitamin_d_iu": (
+            round(micronutrient_availability["vitamin_d"]["value"] * 40.0, 2)
+            if micronutrient_availability["vitamin_d"]["value"] is not None
+            else None
+        ),
+        "vitamin_b12_mcg": micronutrient_availability["vitamin_b12"]["value"],
+    }
+
+    flat_logged_meals = sorted({m for ms in meals_by_date.values() for m in ms})
+    obs = {
+        "window_type": window_type,
+        "start_date": start_date,
+        "end_date": end_date,
+        "lookback_days": lookback_days,
+        "recorded_days_count": len(non_empty_days),
+        "recorded_dates": recorded_dates,
+        "complete_days_dates": [d["date"] for d in complete_days],
+        "partial_days_dates": [d["date"] for d in partial_days],
+        "aggregation_method": agg_method,
+        "total_entries": total_entries,
+        "logged_meals": flat_logged_meals,
+        "meals_by_date": meals_by_date,
+        "completeness_status": comp_status,
+        "completeness_warning": comp_warning,
+        "macro_availability": macro_availability,
+        "micronutrient_availability": micronutrient_availability,
+    }
+    return ml_dietary, obs, context_macros, context_micros, comp_warning
+
+
 class DeficiencyService:
     @staticmethod
     def assemble_features(
@@ -282,8 +539,8 @@ class DeficiencyService:
         user: AuthenticatedUser,
     ) -> Dict[str, Any]:
         """
-        Collect available features from Health Profile, Food Diary, Symptom Assessment,
-        and explicit overrides with strict lineage, unit, and optionality tracking.
+        Collect available features and contextual attributes from Health Profile,
+        Food Diary (single or multi-day lookback), Symptom Assessment, and overrides.
         """
         features: Dict[str, Any] = {col: None for col in FEATURE_COLUMNS}
         lineage: Dict[str, Dict[str, Any]] = {
@@ -300,6 +557,13 @@ class DeficiencyService:
             for col in FEATURE_COLUMNS
         }
 
+        contextual_non_ml: Dict[str, Any] = {
+            "health_profile": None,
+            "food_diary_macros": {},
+            "food_diary_micronutrients": {},
+            "symptoms_qualitative": {},
+        }
+
         sources: Dict[str, Any] = {
             "profile_loaded": False,
             "health_profile_available": False,
@@ -310,6 +574,7 @@ class DeficiencyService:
             "symptom_assessment_available": False,
             "blood_report_available": False,
             "diary_date": payload.get("diary_date"),
+            "lookback_days": int(payload.get("lookback_days") or 1),
             "food_diary_observation": None,
             "symptom_observation": None,
             "blood_report_observation": None,
@@ -318,7 +583,7 @@ class DeficiencyService:
 
         if payload.get("use_saved_data", True):
             # ------------------------------------------------------------------
-            # 1. Health Profile (age / dob, gender, demographic context)
+            # 1. Health Profile (full context preserved; only age & binary sex in ML)
             # ------------------------------------------------------------------
             try:
                 profile = HealthService.get_profile(user)
@@ -332,30 +597,45 @@ class DeficiencyService:
                     gender_low = gender_raw.lower()
 
                     has_usable_profile = any(
-                        v is not None and v != ""
+                        v is not None and v != "" and v != []
                         for v in (
                             usable_age,
                             gender_raw or None,
                             profile.get("height"),
                             profile.get("weight"),
                             profile.get("dietary_preference"),
+                            profile.get("health_goal"),
+                            profile.get("activity_level"),
+                            profile.get("medical_conditions"),
+                            profile.get("health_concerns"),
                         )
                     )
                     if has_usable_profile:
                         sources["profile_loaded"] = True
                         sources["health_profile_available"] = True
-                        sources["health_profile_context"] = {
+                        hp_ctx = {
                             "age": int(usable_age) if usable_age is not None else None,
                             "dob": profile.get("dob"),
                             "gender": gender_raw or None,
                             "height_cm": profile.get("height"),
                             "weight_kg": profile.get("weight"),
                             "bmi": profile.get("bmi"),
+                            "bmi_category": profile.get("bmi_category"),
                             "dietary_preference": profile.get("dietary_preference"),
                             "health_goal": profile.get("health_goal"),
                             "activity_level": profile.get("activity_level"),
+                            "medical_conditions": profile.get("medical_conditions") or [],
                             "health_concerns": profile.get("health_concerns") or [],
+                            "allergies": profile.get("food_allergies") or profile.get("allergies") or [],
+                            "other_allergy": profile.get("other_allergy"),
+                            "restrictions": profile.get("food_restrictions") or profile.get("restrictions") or [],
+                            "other_restriction": profile.get("other_restriction"),
+                            "additional_information": profile.get("additional_information"),
                             "onboarding_completed": bool(profile.get("onboarding_completed", False)),
+                        }
+                        sources["health_profile_context"] = hp_ctx
+                        contextual_non_ml["health_profile"] = {
+                            k: v for k, v in hp_ctx.items() if k not in ("age", "gender")
                         }
 
                         if usable_age is not None:
@@ -410,122 +690,91 @@ class DeficiencyService:
                 logger.warning(f"[Deficiency] Health Profile fetch degraded for user {user.id}: {exc}")
 
             # ------------------------------------------------------------------
-            # 2. Food Diary (optional; zero intake never fabricated from empty diary)
+            # 2. Food Diary (single-day or multi-day lookback)
             # ------------------------------------------------------------------
             try:
                 diary_date = payload.get("diary_date")
-                diary = NutritionService.get_food_diary(user, date_str=diary_date)
-                summary = (diary or {}).get("summary") or {}
-                obs_date = (diary or {}).get("date") or diary_date
-                sources["diary_date"] = obs_date
-                total_entries = int(summary.get("total_entries", 0) or 0)
-                logged_meals = [
-                    m.get("meal")
-                    for m in ((diary or {}).get("meals") or [])
-                    if m.get("meal") and len(m.get("items") or []) > 0
-                ]
-                main_meals_logged = len([m for m in logged_meals if m in ("Breakfast", "Lunch", "Dinner")])
-
-                if total_entries == 0:
-                    comp_status = "no_entries_logged"
-                    comp_warning = (
-                        f"No Food Diary entries logged for observation date {obs_date}; "
-                        "dietary intake is unavailable (never treated as zero intake)."
-                    )
-                elif main_meals_logged < 3:
-                    comp_status = "partial_day_intake"
-                    comp_warning = (
-                        f"Partial-day Food Diary observation on {obs_date} "
-                        f"(logged_meals={logged_meals}, entries={total_entries}). Fewer than all 3 main meals "
-                        "(Breakfast, Lunch, Dinner) were logged; single-day totals may underrepresent daily intake."
-                    )
+                lookback_days = int(payload.get("lookback_days") or 1)
+                if lookback_days <= 1:
+                    diary = NutritionService.get_food_diary(user, date_str=diary_date)
+                    obs_date = (diary or {}).get("date") or diary_date or datetime.now(timezone.utc).date().isoformat()
+                    day_records = [
+                        {
+                            "date": obs_date,
+                            "meals": (diary or {}).get("meals") or [],
+                            "summary": (diary or {}).get("summary") or {},
+                        }
+                    ]
+                    win_type, start_dt_str, end_dt_str = "single_day", obs_date, obs_date
                 else:
-                    comp_status = "multi_meal_single_day_recorded"
-                    comp_warning = (
-                        f"Observation reflects a single day ({obs_date}) with {total_entries} entries across "
-                        f"{logged_meals}; individual micronutrient gaps in source foods remain possible."
+                    rng = NutritionService.get_food_diary_range(
+                        user, end_date_str=diary_date, lookback_days=lookback_days
                     )
+                    day_records = rng.get("daily_records") or []
+                    win_type = "multi_day"
+                    start_dt_str = rng.get("start_date")
+                    end_dt_str = rng.get("end_date")
+                    sources["diary_date"] = end_dt_str
 
-                nutrient_availability: Dict[str, Any] = {}
-                if total_entries > 0:
+                ml_diet, obs, ctx_macros, ctx_micros, _ = _aggregate_food_diary_observation(
+                    day_records=day_records,
+                    window_type=win_type,
+                    start_date=str(start_dt_str),
+                    end_date=str(end_dt_str),
+                    lookback_days=lookback_days,
+                )
+                sources["diary_date"] = end_dt_str
+                sources["food_diary_observation"] = obs
+                contextual_non_ml["food_diary_macros"] = {
+                    k: v for k, v in ctx_macros.items() if k not in ("calories", "protein")
+                }
+                contextual_non_ml["food_diary_micronutrients"] = {
+                    k: v for k, v in ctx_micros.items() if k not in ("iron", "calcium", "vitamin_d", "vitamin_b12")
+                }
+
+                if obs.get("total_entries", 0) > 0:
                     sources["food_diary_loaded"] = True
                     sources["food_diary_available"] = True
-                    macros_meta = summary.get("macros") or {}
-                    micros = summary.get("micronutrients") or {}
+                    unit_src_map = {
+                        "calories": ("calories", "kcal"),
+                        "protein_g": ("protein", "g"),
+                        "iron_mg": ("iron", "mg"),
+                        "calcium_mg": ("calcium", "mg"),
+                        "vitamin_d_iu": ("vitamin_d", "mcg"),
+                        "vitamin_b12_mcg": ("vitamin_b12", "mcg"),
+                    }
+                    for feat_key, (src_key, orig_unit) in unit_src_map.items():
+                        val = ml_diet.get(feat_key)
+                        if feat_key in ("calories", "protein_g"):
+                            src_info = (obs.get("macro_availability") or {}).get(src_key) or {}
+                        else:
+                            src_info = (obs.get("micronutrient_availability") or {}).get(src_key) or {}
 
-                    def _set_dietary(
-                        feat_key: str,
-                        raw_val: Any,
-                        orig_unit: str,
-                        macro_or_micro_status: Optional[str],
-                        multiplier: float = 1.0,
-                    ) -> None:
-                        nutrient_availability[feat_key] = macro_or_micro_status or (
-                            "available" if raw_val is not None else "unavailable"
-                        )
-                        if raw_val is None or macro_or_micro_status == "unavailable":
+                        if val is None or src_info.get("status") == "unavailable":
                             lineage[feat_key]["availability_status"] = "unavailable_in_logged_foods"
-                            return
-                        orig_num = float(raw_val)
-                        norm_num = round(orig_num * multiplier, 2)
-                        features[feat_key] = norm_num
+                            continue
+
+                        orig_val = src_info.get("value")
+                        features[feat_key] = float(val)
                         lineage[feat_key].update(
                             {
                                 "source_module": "food_diary",
-                                "original_value": orig_num,
+                                "original_value": orig_val,
                                 "original_unit": orig_unit,
-                                "normalized_value": norm_num,
-                                "availability_status": "explicit_zero" if orig_num == 0.0 else (
-                                    "partial_in_logged_foods" if macro_or_micro_status == "partial" else "available"
+                                "normalized_value": float(val),
+                                "availability_status": "explicit_zero" if float(val) == 0.0 else (
+                                    "partial_in_logged_foods" if src_info.get("status") == "partial" else "available"
                                 ),
                                 "imputed": False,
                             }
                         )
-
-                    cal_info = macros_meta.get("calories") or {}
-                    prot_info = macros_meta.get("protein") or {}
-                    # Backward-compatible support for summaries without detailed macros dict
-                    cal_val = cal_info.get("total") if macros_meta else summary.get("calories")
-                    cal_stat = cal_info.get("status") if macros_meta else ("available" if cal_val is not None else "unavailable")
-                    prot_val = prot_info.get("total") if macros_meta else summary.get("protein")
-                    prot_stat = prot_info.get("status") if macros_meta else ("available" if prot_val is not None else "unavailable")
-
-                    _set_dietary("calories", cal_val, "kcal", cal_stat)
-                    _set_dietary("protein_g", prot_val, "g", prot_stat)
-
-                    iron_info = micros.get("iron") or {}
-                    calc_info = micros.get("calcium") or {}
-                    vitd_info = micros.get("vitamin_d") or {}
-                    vitb12_info = micros.get("vitamin_b12") or {}
-
-                    _set_dietary("iron_mg", iron_info.get("total"), iron_info.get("unit") or "mg", iron_info.get("status"))
-                    _set_dietary("calcium_mg", calc_info.get("total"), calc_info.get("unit") or "mg", calc_info.get("status"))
-                    _set_dietary(
-                        "vitamin_d_iu",
-                        vitd_info.get("total"),
-                        vitd_info.get("unit") or "mcg",
-                        vitd_info.get("status"),
-                        multiplier=40.0,  # 1 mcg Vitamin D = 40 IU
-                    )
-                    _set_dietary("vitamin_b12_mcg", vitb12_info.get("total"), vitb12_info.get("unit") or "mcg", vitb12_info.get("status"))
-
-                sources["food_diary_observation"] = {
-                    "window_type": "single_day",
-                    "date": obs_date,
-                    "total_entries": total_entries,
-                    "logged_meals": logged_meals,
-                    "main_meals_logged_count": main_meals_logged,
-                    "completeness_status": comp_status,
-                    "completeness_warning": comp_warning,
-                    "nutrient_availability": nutrient_availability,
-                }
             except HTTPException:
                 raise
             except Exception as exc:
                 logger.warning(f"[Deficiency] Food Diary fetch degraded for user {user.id}: {exc}")
 
             # ------------------------------------------------------------------
-            # 3. Symptom Assessment (unselected != denied unless explicitly confirmed)
+            # 3. Symptom Assessment (duration excluded from severity max())
             # ------------------------------------------------------------------
             try:
                 assessments = SymptomService.get_assessments(user)
@@ -534,6 +783,13 @@ class DeficiencyService:
                     sources["symptom_assessment_loaded"] = True
                     answered_symptoms: List[str] = []
                     unanswered_symptoms: List[str] = []
+                    duration_context: Dict[str, Any] = {}
+                    text_context: Dict[str, Any] = {}
+
+                    legacy_by_cat: Dict[str, List[Dict[str, Any]]] = {}
+                    for item in latest.get("symptoms") or []:
+                        if isinstance(item, dict) and item.get("category"):
+                            legacy_by_cat.setdefault(str(item["category"]), []).append(item)
 
                     if latest.get("no_symptoms_reported"):
                         sources["symptom_assessment_available"] = True
@@ -561,7 +817,14 @@ class DeficiencyService:
                         ]
                         for cat_id, bucket_key, feat_key in mapping:
                             is_sel = cat_id in selected
-                            val, avail_stat = _score_symptom_bucket(latest.get(bucket_key), is_sel)
+                            val, avail_stat, extra = _score_symptom_bucket(
+                                latest.get(bucket_key),
+                                is_sel,
+                                legacy_items=legacy_by_cat.get(cat_id),
+                            )
+                            duration_context.update(extra.get("duration_responses") or {})
+                            text_context.update(extra.get("text_responses") or {})
+
                             if val is not None:
                                 features[feat_key] = val
                                 answered_symptoms.append(feat_key)
@@ -569,7 +832,7 @@ class DeficiencyService:
                                     {
                                         "source_module": "symptom_assessment",
                                         "original_value": latest.get(bucket_key),
-                                        "original_unit": "frequency_response",
+                                        "original_unit": "frequency_severity",
                                         "normalized_value": val,
                                         "availability_status": avail_stat,
                                         "imputed": False,
@@ -581,6 +844,16 @@ class DeficiencyService:
 
                         sources["symptom_assessment_available"] = len(answered_symptoms) > 0
 
+                    other_sym = latest.get("other_symptoms") or {}
+                    notes_txt = (latest.get("additional_notes") or "").strip()
+                    qualitative = {
+                        "duration_context": duration_context,
+                        "skin_text_concerns": text_context,
+                        "other_symptoms": other_sym,
+                        "additional_notes": notes_txt,
+                    }
+                    contextual_non_ml["symptoms_qualitative"] = qualitative
+
                     sources["symptom_observation"] = {
                         "assessment_id": latest.get("id"),
                         "assessment_date": latest.get("assessment_date"),
@@ -588,6 +861,8 @@ class DeficiencyService:
                         "selected_categories": latest.get("selected_categories") or [],
                         "answered_symptom_features": answered_symptoms,
                         "unanswered_symptom_features": unanswered_symptoms,
+                        "duration_context": duration_context,
+                        "qualitative_context": qualitative,
                     }
             except HTTPException:
                 raise
@@ -635,8 +910,8 @@ class DeficiencyService:
                 sources["health_profile_available"] = True
 
         sources["explicit_overrides"] = overridden
+        sources["contextual_data_not_in_ml"] = contextual_non_ml
 
-        # Fill training medians strictly for metadata reporting on imputed features
         try:
             bundle = get_loaded_bundle()
             medians = bundle.get("training_medians") or {}
@@ -652,6 +927,7 @@ class DeficiencyService:
             "features": features,
             "sources": sources,
             "feature_lineage": [lineage[c] for c in FEATURE_COLUMNS],
+            "contextual_data_not_in_ml": contextual_non_ml,
         }
 
     @staticmethod
@@ -667,6 +943,7 @@ class DeficiencyService:
                 "blood_report_id": None,
                 "status_label": "not_requested",
                 "skipped_reason": None,
+                "missing_biomarkers": list(BIOMARKER_KEYS),
             }
 
         if applied_report_id:
@@ -685,12 +962,20 @@ class DeficiencyService:
                         "blood reports ('processing_status == confirmed') may be used for Bayesian updating."
                     ),
                 )
-            biomarkers, units, missing_units = _extract_blood_biomarkers_from_report(target_report)
+            biomarkers, units, missing_units, missing_markers = _extract_blood_biomarkers_from_report(
+                target_report
+            )
+            confirmed_at = (target_report.get("confirmed_report_data") or {}).get("confirmed_at")
             if not biomarkers:
                 return {
                     "available": False,
                     "report": target_report,
                     "blood_report_id": applied_report_id,
+                    "report_date": target_report.get("report_date"),
+                    "laboratory_name": target_report.get("laboratory_name"),
+                    "confirmed_at": confirmed_at,
+                    "missing_biomarkers": missing_markers,
+                    "missing_units": missing_units,
                     "status_label": "confirmed_without_usable_biomarkers",
                     "skipped_reason": (
                         f"Confirmed blood report omitted laboratory units for {', '.join(missing_units)}."
@@ -702,9 +987,13 @@ class DeficiencyService:
                 "available": True,
                 "report": target_report,
                 "blood_report_id": applied_report_id,
+                "report_date": target_report.get("report_date"),
+                "laboratory_name": target_report.get("laboratory_name"),
+                "confirmed_at": confirmed_at,
                 "biomarkers": biomarkers,
                 "units": units,
                 "missing_units": missing_units,
+                "missing_biomarkers": missing_markers,
                 "status_label": "confirmed_available",
                 "skipped_reason": None,
             }
@@ -719,15 +1008,19 @@ class DeficiencyService:
 
         confirmed = [r for r in reports if r.get("processing_status") == "confirmed"]
         for cand in confirmed:
-            biomarkers, units, missing_units = _extract_blood_biomarkers_from_report(cand)
+            biomarkers, units, missing_units, missing_markers = _extract_blood_biomarkers_from_report(cand)
             if biomarkers:
                 return {
                     "available": True,
                     "report": cand,
                     "blood_report_id": cand.get("id"),
+                    "report_date": cand.get("report_date"),
+                    "laboratory_name": cand.get("laboratory_name"),
+                    "confirmed_at": (cand.get("confirmed_report_data") or {}).get("confirmed_at"),
                     "biomarkers": biomarkers,
                     "units": units,
                     "missing_units": missing_units,
+                    "missing_biomarkers": missing_markers,
                     "status_label": "confirmed_available",
                     "skipped_reason": None,
                 }
@@ -737,6 +1030,9 @@ class DeficiencyService:
                 "available": False,
                 "report": confirmed[0],
                 "blood_report_id": None,
+                "report_date": confirmed[0].get("report_date"),
+                "laboratory_name": confirmed[0].get("laboratory_name"),
+                "missing_biomarkers": list(BIOMARKER_KEYS),
                 "status_label": "confirmed_without_usable_biomarkers",
                 "skipped_reason": "Confirmed blood report contains no biomarkers with explicit laboratory units.",
             }
@@ -745,6 +1041,7 @@ class DeficiencyService:
                 "available": False,
                 "report": None,
                 "blood_report_id": None,
+                "missing_biomarkers": list(BIOMARKER_KEYS),
                 "status_label": "unconfirmed_only",
                 "skipped_reason": (
                     "Found unconfirmed blood report drafts only; skipping Bayesian updating "
@@ -755,17 +1052,21 @@ class DeficiencyService:
             "available": False,
             "report": None,
             "blood_report_id": None,
+            "missing_biomarkers": list(BIOMARKER_KEYS),
             "status_label": "not_provided",
             "skipped_reason": None,
         }
 
     @staticmethod
     def get_data_readiness(
-        user: AuthenticatedUser, diary_date: Optional[str] = None
+        user: AuthenticatedUser,
+        diary_date: Optional[str] = None,
+        lookback_days: int = 1,
     ) -> Dict[str, Any]:
-        """Non-mutating pre-flight readiness check of what user modules are available."""
+        """Non-mutating pre-flight readiness check across all 4 user modules."""
         assembled = DeficiencyService.assemble_features(
-            {"use_saved_data": True, "diary_date": diary_date}, user
+            {"use_saved_data": True, "diary_date": diary_date, "lookback_days": lookback_days},
+            user,
         )
         blood_info = DeficiencyService._inspect_blood_report_readiness(
             {"include_blood_evidence": True}, user
@@ -798,6 +1099,13 @@ class DeficiencyService:
             "missing_data_sources": missing_sources,
             "blood_report_status": blood_info["status_label"],
             "blood_report_note": blood_info["skipped_reason"],
+            "blood_report_observation": {
+                "status": blood_info["status_label"],
+                "blood_report_id": blood_info.get("blood_report_id"),
+                "report_date": blood_info.get("report_date"),
+                "laboratory_name": blood_info.get("laboratory_name"),
+                "missing_biomarkers": blood_info.get("missing_biomarkers", []),
+            },
             "food_diary_observation": sources.get("food_diary_observation"),
             "symptom_observation": sources.get("symptom_observation"),
             "health_profile_context": sources.get("health_profile_context"),
@@ -809,12 +1117,19 @@ class DeficiencyService:
         features = assembled["features"]
         sources = assembled["sources"]
         feature_lineage = assembled["feature_lineage"]
+        contextual_non_ml = assembled["contextual_data_not_in_ml"]
 
         blood_info = DeficiencyService._inspect_blood_report_readiness(payload, user)
         sources["blood_report_available"] = bool(blood_info["available"])
         sources["blood_report_observation"] = {
             "status": blood_info["status_label"],
             "blood_report_id": blood_info.get("blood_report_id"),
+            "report_date": blood_info.get("report_date"),
+            "laboratory_name": blood_info.get("laboratory_name"),
+            "confirmed_at": blood_info.get("confirmed_at"),
+            "available_biomarkers": list((blood_info.get("biomarkers") or {}).keys()),
+            "missing_biomarkers": blood_info.get("missing_biomarkers", []),
+            "missing_unit_biomarkers": blood_info.get("missing_units", []),
             "skipped_reason": blood_info.get("skipped_reason"),
         }
         if blood_info.get("skipped_reason"):
@@ -843,7 +1158,7 @@ class DeficiencyService:
             blood_avail=blood_avail,
         )
 
-        # Scenario E: Insufficient information -> do NOT fabricate an all-imputed prediction
+        # Insufficient information -> HTTP 422
         if data_availability == "insufficient_data":
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -882,9 +1197,28 @@ class DeficiencyService:
                 gender_female=features.get("gender_female"),
             )
             bayesian_result["blood_report_id"] = applied_report_id
+            bayesian_result["report_date"] = blood_info.get("report_date")
+            bayesian_result["laboratory_name"] = blood_info.get("laboratory_name")
             if blood_info.get("missing_units"):
                 bayesian_result["skipped_missing_unit_biomarkers"] = blood_info["missing_units"]
+            if blood_info.get("missing_biomarkers"):
+                bayesian_result["missing_biomarkers"] = blood_info["missing_biomarkers"]
             sources["blood_report_id"] = applied_report_id
+
+        # Comprehensive vs Limited Data Analysis mode classification
+        missing_features = list(pred_result.get("imputed_features") or [])
+        all_four_present = profile_avail and dietary_avail and symptom_avail and blood_avail
+        fd_obs = sources.get("food_diary_observation") or {}
+        fd_has_complete_day = len(fd_obs.get("complete_days_dates") or []) > 0
+        micros_all_present = all(
+            f not in missing_features
+            for f in ("calories", "protein_g", "iron_mg", "calcium_mg", "vitamin_d_iu", "vitamin_b12_mcg")
+        )
+        analysis_mode = (
+            "comprehensive_data_analysis"
+            if (all_four_present and micros_all_present and (fd_has_complete_day or len(missing_features) == 0))
+            else "limited_data_analysis"
+        )
 
         combined_warnings = list(pred_result.get("warnings") or [])
         if data_availability == "symptoms_only":
@@ -900,6 +1234,13 @@ class DeficiencyService:
                 "Food Diary unavailable: Dietary intake features were median-imputed from training averages "
                 "and do not reflect your actual diet.",
             )
+        elif not micros_all_present:
+            missing_diet_micros = [f for f in sorted(DIETARY_FEATURE_SET) if f in missing_features]
+            combined_warnings.append(
+                f"Incomplete Food Diary nutrients: {', '.join(missing_diet_micros)} unavailable in logged entries "
+                "and median-imputed (note: missing Food Diary micronutrients in Supabase require the additive food_diary migration)."
+            )
+
         if not symptom_avail:
             combined_warnings.append(
                 "Symptom Assessment unavailable: Symptom severity features were median-imputed rather than treated as symptom-free."
@@ -912,16 +1253,19 @@ class DeficiencyService:
             combined_warnings.append(
                 "No confirmed Blood Report attached: Predictions reflect dietary/symptom ML baseline without laboratory evidence."
             )
+        elif blood_avail and blood_info.get("missing_biomarkers"):
+            combined_warnings.append(
+                f"Confirmed Blood Report did not include: {', '.join(blood_info['missing_biomarkers'])}; "
+                "missing lab biomarkers are not treated as normal."
+            )
 
-        obs_info = sources.get("food_diary_observation") or {}
-        if obs_info.get("completeness_warning") and dietary_avail:
-            combined_warnings.append(obs_info["completeness_warning"])
+        if fd_obs.get("completeness_warning") and dietary_avail:
+            combined_warnings.append(fd_obs["completeness_warning"])
         if sources.get("blood_evidence_skipped_reason"):
             combined_warnings.append(sources["blood_evidence_skipped_reason"])
         if sources.get("gender_note"):
             combined_warnings.append(sources["gender_note"])
 
-        # Deduplicate warnings preserving order
         seen_w = set()
         dedup_warnings: List[str] = []
         for w in combined_warnings:
@@ -929,11 +1273,11 @@ class DeficiencyService:
                 seen_w.add(w)
                 dedup_warnings.append(w)
 
-        missing_features = list(pred_result.get("imputed_features") or [])
         observation_metadata = {
+            "analysis_mode": analysis_mode,
             "data_availability": data_availability,
             "prediction_reliability": prediction_reliability,
-            "food_diary": obs_info,
+            "food_diary": fd_obs,
             "symptom_assessment": sources.get("symptom_observation"),
             "blood_report": sources.get("blood_report_observation"),
             "feature_lineage": feature_lineage,
@@ -942,6 +1286,7 @@ class DeficiencyService:
 
         enriched_summary = {
             **pred_result.get("summary", {}),
+            "analysis_mode": analysis_mode,
             "data_availability": data_availability,
             "prediction_reliability": prediction_reliability,
             "health_profile_available": profile_avail,
@@ -951,6 +1296,7 @@ class DeficiencyService:
             "missing_data_sources": missing_data_sources,
             "missing_features": missing_features,
             "observation_metadata": observation_metadata,
+            "contextual_data_not_in_ml": contextual_non_ml,
         }
 
         shap_metadata = (
@@ -965,6 +1311,7 @@ class DeficiencyService:
 
         response_data: Dict[str, Any] = {
             **pred_result,
+            "analysis_mode": analysis_mode,
             "summary": enriched_summary,
             "data_availability": data_availability,
             "prediction_reliability": prediction_reliability,
@@ -975,6 +1322,7 @@ class DeficiencyService:
             "missing_data_sources": missing_data_sources,
             "missing_features": missing_features,
             "observation_metadata": observation_metadata,
+            "contextual_data_not_in_ml": contextual_non_ml,
             "warnings": dedup_warnings,
             "user_id": user.id,
             "data_sources": sources,
@@ -1120,6 +1468,7 @@ class DeficiencyService:
         persisted_blood_report_id: Optional[str] = (
             blood_report_id if blood_report_id is not None else existing_blood_id
         )
+        rep_meta: Dict[str, Any] = {}
 
         if blood_report_id:
             if existing_blood_id == blood_report_id and not biomarkers:
@@ -1144,7 +1493,14 @@ class DeficiencyService:
                         "('processing_status == confirmed') may be used for Bayesian updating."
                     ),
                 )
-            rep_markers, rep_units, missing_units = _extract_blood_biomarkers_from_report(report)
+            rep_markers, rep_units, missing_units, missing_markers = _extract_blood_biomarkers_from_report(
+                report
+            )
+            rep_meta = {
+                "report_date": report.get("report_date"),
+                "laboratory_name": report.get("laboratory_name"),
+                "missing_biomarkers": missing_markers,
+            }
             for k, v in rep_markers.items():
                 biomarkers.setdefault(k, v)
             for k, u in rep_units.items():
@@ -1175,6 +1531,13 @@ class DeficiencyService:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
         bayesian_res["blood_report_id"] = persisted_blood_report_id
+        if rep_meta.get("report_date"):
+            bayesian_res["report_date"] = rep_meta["report_date"]
+        if rep_meta.get("laboratory_name"):
+            bayesian_res["laboratory_name"] = rep_meta["laboratory_name"]
+        if rep_meta.get("missing_biomarkers"):
+            bayesian_res["missing_biomarkers"] = rep_meta["missing_biomarkers"]
+
         persisted = False
 
         if payload.get("save_result", True) and prediction_id:

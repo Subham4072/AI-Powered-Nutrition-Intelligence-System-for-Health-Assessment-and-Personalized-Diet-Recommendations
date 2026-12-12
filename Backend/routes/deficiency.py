@@ -21,12 +21,20 @@ router = APIRouter(prefix="/deficiency", tags=["ML Deficiency Detection"])
 def get_deficiency_data_readiness(
     diary_date: Optional[str] = Query(
         default=None,
-        description="Optional YYYY-MM-DD food diary observation date (defaults to today UTC).",
+        description="Optional YYYY-MM-DD food diary end/observation date (defaults to today UTC).",
+    ),
+    lookback_days: int = Query(
+        default=1,
+        ge=1,
+        le=14,
+        description="Observation window length in days (1 = single-day, 2-14 = multi-day lookback).",
     ),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """Return read-only availability summary across Profile, Food Diary, Symptoms, and Blood Reports."""
-    readiness = DeficiencyService.get_data_readiness(current_user, diary_date=diary_date)
+    readiness = DeficiencyService.get_data_readiness(
+        current_user, diary_date=diary_date, lookback_days=lookback_days
+    )
     return standard_response(
         status="success",
         message="User deficiency data readiness retrieved successfully",
