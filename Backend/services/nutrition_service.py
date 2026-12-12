@@ -257,7 +257,7 @@ class NutritionService:
         window `[end_date - lookback_days + 1 .. end_date]` grouped per calendar day.
         Does NOT fabricate or average empty days.
         """
-        lookback = max(1, min(int(lookback_days), 14))
+        lookback = max(1, min(int(lookback_days), 90))
         end_clean = (end_date_str or datetime.now(timezone.utc).date().isoformat())[:10]
         try:
             end_dt = date_cls.fromisoformat(end_clean)

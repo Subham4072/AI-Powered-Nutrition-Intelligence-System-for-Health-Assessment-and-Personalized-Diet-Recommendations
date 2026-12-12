@@ -1,5 +1,5 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Flame,
   Beef,
@@ -16,13 +16,33 @@ import {
   Plus,
   Loader2,
   UtensilsCrossed,
+  Activity,
+  Calendar,
+  CalendarDays,
+  LineChart as LineChartIcon,
+  Flag,
+  AlertTriangle,
+  FlaskConical,
+  TrendingDown,
+  TrendingUp,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} from 'recharts';
 import StatCard from '../components/StatCard';
 import ProgressBar from '../components/ProgressBar';
 import { NutrientIntakeChart, MacroDistributionChart } from '../components/NutritionChart';
 import { useAuth } from '../context/AuthContext';
 import { useNutritionCache } from '../context/NutritionCacheContext';
+import { dashboardAPI, progressAPI } from '../services/api';
 import { getLocalDateIso } from '../utils/dateUtils';
+import { useToast } from '../components/Toast';
 import nutritionCharacterImg from '../assets/nutrition-character.png';
 
 const STAT_ICONS = {
@@ -36,9 +56,19 @@ const MEAL_ICONS = {
   Breakfast: Sunrise,
   Lunch: Sun,
   Snacks: Coffee,
+  'Morning Snack': Coffee,
   'Evening Snack': Coffee,
   Dinner: Moon,
 };
+
+const TREND_METRIC_OPTIONS = [
+  { key: 'calories', label: 'Calories (kcal)' },
+  { key: 'protein', label: 'Protein (g)' },
+  { key: 'iron', label: 'Iron (mg)' },
+  { key: 'calcium', label: 'Calcium (mg)' },
+  { key: 'vitamin_d', label: 'Vitamin D (mcg)' },
+  { key: 'vitamin_b12', label: 'Vitamin B12 (mcg)' },
+];
 
 function getGreeting() {
   const hour = new Date().getHours();
@@ -47,37 +77,127 @@ function getGreeting() {
   return 'Good Evening';
 }
 
+function TrendTooltip({ active, payload, label }) {
+  if (!active || !payload || !payload.length) return null;
+  const pt = payload[0]?.payload;
+  return (
+    <div className="card-floating rounded-2xl px-4 py-2.5 text-xs shadow-xl border border-[#176B38]/15 backdrop-blur-md">
+      <p className="font-bold text-[#202B25]">{label}</p>
+      {pt?.logged === false ? (
+        <p className="text-slate-500 mt-0.5">No meals logged on this day</p>
+      ) : (
+        <p className="text-[#176B38] font-bold mt-0.5">
+          {payload[0].name}: {payload[0].value ?? 'Unavailable'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function Dashboard() {
   const { user, profile } = useAuth();
   const { fetchDashboardSummary, getCachedDashboard } = useNutritionCache();
+  const { showToast } = useToast();
+  const location = useLocation();
+
   const todayIso = getLocalDateIso();
   const cachedSummary = getCachedDashboard(todayIso);
+
+  const [selectedDate, setSelectedDate] = useState(todayIso);
+  const [trendDays, setTrendDays] = useState(7);
+  const [trendMetric, setTrendMetric] = useState('calories');
+
   const [summary, setSummary] = useState(cachedSummary);
+  const [overview, setOverview] = useState(null);
   const [isLoading, setIsLoading] = useState(!cachedSummary);
+  const [isOverviewLoading, setIsOverviewLoading] = useState(true);
+
+  const [isSavingBaseline, setIsSavingBaseline] = useState(false);
+  const [isSavingMilestone, setIsSavingMilestone] = useState(false);
+  const [selectedMilestoneWeek, setSelectedMilestoneWeek] = useState(4);
+
+  const loadDashboardData = useCallback(async () => {
+    setIsOverviewLoading(true);
+    try {
+      const [sumRes, ovRes] = await Promise.allSettled([
+        selectedDate === todayIso ? fetchDashboardSummary(todayIso) : dashboardAPI.getSummary(selectedDate),
+        dashboardAPI.getOverview(selectedDate, trendDays),
+      ]);
+
+      if (sumRes.status === 'fulfilled') {
+        const sData = sumRes.value?.data || sumRes.value || null;
+        if (sData) setSummary(sData);
+      }
+      if (ovRes.status === 'fulfilled' && ovRes.value?.data) {
+        setOverview(ovRes.value.data);
+        setSummary(ovRes.value.data);
+      }
+    } finally {
+      setIsLoading(false);
+      setIsOverviewLoading(false);
+    }
+  }, [selectedDate, trendDays, todayIso, fetchDashboardSummary]);
 
   useEffect(() => {
-    let active = true;
-    if (!cachedSummary) setIsLoading(true);
+    loadDashboardData();
+  }, [loadDashboardData]);
 
-    fetchDashboardSummary(todayIso)
-      .then((data) => {
-        if (active) {
-          setSummary(data || null);
-        }
-      })
-      .catch(() => {
-        if (active && !cachedSummary) setSummary(null);
-      })
-      .finally(() => {
-        if (active) setIsLoading(false);
+  useEffect(() => {
+    if (location.hash === '#progress') {
+      const el = document.getElementById('progress');
+      if (el) {
+        setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+      }
+    }
+  }, [location.hash, isLoading]);
+
+  const handleCaptureBaseline = async () => {
+    setIsSavingBaseline(true);
+    try {
+      await progressAPI.createBaseline({ recorded_date: todayIso });
+      showToast({
+        title: 'Baseline Recorded',
+        message: 'Baseline health, deficiency, and nutrition snapshot saved for longitudinal tracking.',
+        type: 'success',
       });
+      await loadDashboardData();
+    } catch (err) {
+      showToast({
+        title: 'Baseline Action',
+        message: err?.message || 'Unable to capture baseline snapshot.',
+        type: err?.status === 409 ? 'info' : 'error',
+      });
+    } finally {
+      setIsSavingBaseline(false);
+    }
+  };
 
-    return () => {
-      active = false;
-    };
-  }, [todayIso, fetchDashboardSummary, cachedSummary]);
+  const handleRecordMilestone = async () => {
+    setIsSavingMilestone(true);
+    try {
+      await progressAPI.recordSnapshot({
+        milestone_week: Number(selectedMilestoneWeek),
+        recorded_date: todayIso,
+      });
+      showToast({
+        title: `Week ${selectedMilestoneWeek} Snapshot Saved`,
+        message: 'Milestone snapshot recorded cleanly in your longitudinal timeline.',
+        type: 'success',
+      });
+      await loadDashboardData();
+    } catch (err) {
+      showToast({
+        title: 'Snapshot Error',
+        message: err?.message || 'Unable to save milestone snapshot.',
+        type: 'error',
+      });
+    } finally {
+      setIsSavingMilestone(false);
+    }
+  };
 
-  const activeProfile = summary?.profile || profile || {};
+  const activeData = overview || summary || {};
+  const activeProfile = activeData?.profile || profile || {};
   const displayName =
     activeProfile.full_name || activeProfile.name || user?.full_name || user?.email || 'Member';
   const displayAge = activeProfile.age ?? '—';
@@ -86,21 +206,21 @@ export default function Dashboard() {
   const displayDiet = activeProfile.dietary_preference || activeProfile.dietaryPreference || 'Not set';
   const displayGoal = activeProfile.health_goal || activeProfile.healthGoal || 'Set your health goal';
 
-  const targets = summary?.targets || {
+  const targets = activeData?.targets || {
     calories: 2000,
     protein: 100,
     carbohydrates: 250,
     fat: 65,
   };
 
-  const totals = summary?.totals || {
+  const totals = activeData?.totals || {
     calories: 0,
     protein: 0,
     carbohydrates: 0,
     fat: 0,
   };
 
-  const meals = summary?.meals || [];
+  const meals = activeData?.meals || [];
   const hasEntries = meals.length > 0;
 
   const overviewCards = useMemo(() => {
@@ -119,8 +239,8 @@ export default function Dashboard() {
         percentage: calPct,
         accent: 'emerald',
         subtitle: hasEntries
-          ? `${Math.max(0, targets.calories - totals.calories)} kcal remaining today`
-          : 'No meals logged today yet',
+          ? `${Math.max(0, targets.calories - totals.calories)} kcal remaining`
+          : `No meals logged on ${selectedDate}`,
       },
       {
         id: 'protein',
@@ -132,7 +252,7 @@ export default function Dashboard() {
         accent: 'forest',
         subtitle: hasEntries
           ? `${Math.max(0, targets.protein - totals.protein)} g remaining to target`
-          : 'Start logging meals to track protein',
+          : 'Log meals to track protein',
       },
       {
         id: 'carbs',
@@ -143,8 +263,8 @@ export default function Dashboard() {
         percentage: carbPct,
         accent: 'teal',
         subtitle: hasEntries
-          ? `${Math.max(0, targets.carbohydrates - totals.carbohydrates)} g remaining today`
-          : '0 g recorded today',
+          ? `${Math.max(0, targets.carbohydrates - totals.carbohydrates)} g remaining`
+          : `0 g recorded on ${selectedDate}`,
       },
       {
         id: 'fat',
@@ -155,11 +275,11 @@ export default function Dashboard() {
         percentage: fatPct,
         accent: 'amber',
         subtitle: hasEntries
-          ? `${Math.max(0, targets.fat - totals.fat)} g remaining today`
-          : '0 g recorded today',
+          ? `${Math.max(0, targets.fat - totals.fat)} g remaining`
+          : `0 g recorded on ${selectedDate}`,
       },
     ];
-  }, [totals, targets, hasEntries]);
+  }, [totals, targets, hasEntries, selectedDate]);
 
   const barChartData = useMemo(
     () => [
@@ -191,18 +311,23 @@ export default function Dashboard() {
     ];
   }, [totals]);
 
+  const deficiencyOverview = overview?.deficiency_overview;
+  const intakeTrends = overview?.intake_trends;
+  const calendarDays = overview?.calendar_days || [];
+  const mealPlanOverview = overview?.meal_plan_overview;
+  const progressOverview = overview?.progress_overview;
+  const progressSummary = progressOverview?.summary;
+
+  const activeMetricMeta =
+    TREND_METRIC_OPTIONS.find((m) => m.key === trendMetric) || TREND_METRIC_OPTIONS[0];
+
+  const recentCalendarStrip = useMemo(() => calendarDays.slice(-14), [calendarDays]);
+
   return (
     <div className="space-y-7">
       {/* Welcome Banner & Authenticated User Summary */}
       <section className="card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-72 h-72 opacity-5 pointer-events-none text-[#176B38]">
-          <svg viewBox="0 0 100 100" fill="currentColor">
-            <path d="M50 0 C70 30, 90 40, 100 70 C90 90, 70 100, 50 100 C30 100, 10 90, 0 70 C10 40, 30 30, 50 0 Z" />
-          </svg>
-        </div>
-
         <div className="flex flex-col lg:flex-row items-center justify-between gap-6 sm:gap-8 relative z-10">
-          {/* Left: User Welcome & Metrics Cards */}
           <div className="flex-1 min-w-0 w-full">
             <div className="inline-flex items-center gap-2 rounded-full bg-[#DDF5D9] px-3.5 py-1 text-xs font-bold text-[#176B38] border border-[#176B38]/15 shadow-2xs">
               <Sparkles className="h-3.5 w-3.5" />
@@ -214,9 +339,8 @@ export default function Dashboard() {
             </h2>
 
             <p className="mt-1.5 text-sm text-[#4D5E54] max-w-xl leading-relaxed">
-              {hasEntries
-                ? "Here's your live nutritional overview based on today's logged meals."
-                : 'Your nutrition journey starts here. Log your first meal or upload a blood report to build your personalized insights.'}
+              Live nutritional tracking, experimental deficiency risk insights, 7-day meal adherence,
+              and longitudinal health progress — computed directly from your Supabase records.
             </p>
 
             <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -247,23 +371,12 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Right: Illustration */}
-          <div className="relative shrink-0 flex items-center justify-center self-center lg:self-center pt-2 lg:pt-0">
-            <div
-              className="absolute inset-0 m-auto w-40 h-40 sm:w-48 sm:h-48 lg:w-56 lg:h-56 rounded-full bg-gradient-to-tr from-[#DDF5D9]/90 via-[#EAF2DF]/70 to-[#FAF8F0]/40 blur-xl -z-10"
-              aria-hidden="true"
-            />
-            <div
-              className="absolute -top-2 right-2 flex items-center justify-center h-7 w-7 rounded-full bg-[#DDF5D9] text-[#176B38] border border-[#176B38]/20 shadow-xs pointer-events-none"
-              aria-hidden="true"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-            </div>
-            <div className="relative w-36 sm:w-44 md:w-48 lg:w-56 xl:w-60">
+          <div className="relative shrink-0 flex items-center justify-center self-center pt-2 lg:pt-0">
+            <div className="relative w-36 sm:w-44 md:w-48 lg:w-52">
               <img
                 src={nutritionCharacterImg}
                 alt="Friendly nutrition character enjoying a nutritious bowl of fresh foods"
-                className="w-full h-auto object-contain drop-shadow-[0_14px_28px_rgba(23,107,56,0.12)] select-none pointer-events-none transition-transform duration-300 hover:scale-105"
+                className="w-full h-auto object-contain drop-shadow-[0_14px_28px_rgba(23,107,56,0.12)] select-none pointer-events-none"
                 loading="eager"
               />
             </div>
@@ -271,7 +384,7 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* A. Nutrition Overview Cards */}
+      {/* A. Selected-Date Nutrition Overview Cards */}
       <section aria-label="Nutrition Overview">
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
           {overviewCards.map((item) => (
@@ -291,129 +404,273 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* B & C. Charts Row */}
-      <section id="progress" className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7">
-          <NutrientIntakeChart data={barChartData} />
+      {/* B. 10-Nutrient Deficiency Risk Cards */}
+      <section className="card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 bg-white space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-extrabold text-[#202B25] font-display flex items-center gap-2">
+              <Activity className="h-4.5 w-4.5 text-[#176B38]" />
+              <span>10-Nutrient Deficiency Risk Overview</span>
+            </h3>
+            <p className="text-xs text-[#617268] mt-0.5">
+              {deficiencyOverview?.has_prediction
+                ? `Latest saved analysis (${deficiencyOverview.analysis_mode || 'experimental'}) • Experimental awareness score — non-diagnostic`
+                : 'No deficiency analysis saved yet. Run an analysis to populate personalized risk cards.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <Link
+              to="/recommendations"
+              className="inline-flex items-center gap-1 text-xs font-bold text-[#10B981] hover:text-[#166534]"
+            >
+              <span>Targeted Foods</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+            <Link
+              to="/deficiency-analysis"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] text-white px-3.5 py-1.5 text-xs font-bold hover:bg-[#14532D] transition-colors"
+            >
+              <span>{deficiencyOverview?.has_prediction ? 'Full Analysis' : 'Run Analysis'}</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
         </div>
+
+        {deficiencyOverview?.has_prediction && deficiencyOverview.risks?.length > 0 ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {deficiencyOverview.risks.map((risk) => {
+              const tierStyle =
+                risk.risk_tier === 'High'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : risk.risk_tier === 'Moderate'
+                  ? 'bg-amber-50 border-amber-200 text-amber-800'
+                  : 'bg-[#F8FAF7] border-[#176B38]/15 text-[#176B38]';
+              return (
+                <Link
+                  key={risk.nutrient_key}
+                  to="/deficiency-analysis"
+                  className="rounded-2xl border border-slate-200/80 bg-[#FAF8F0]/60 p-3.5 hover:border-[#166534]/40 transition-colors flex flex-col justify-between"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-xs font-extrabold text-[#202B25]">{risk.label}</span>
+                    <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${tierStyle}`}>
+                      {risk.risk_tier}
+                    </span>
+                  </div>
+                  <div className="mt-2.5">
+                    <p className="text-lg font-extrabold text-[#176B38] font-display">
+                      {risk.risk_percentage}%
+                    </p>
+                    <p className="text-[10px] text-[#617268]">
+                      {risk.probability_source === 'bayesian_posterior_experimental'
+                        ? 'ML + Blood Evidence'
+                        : 'ML Baseline'}
+                    </p>
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-2xl bg-[#FAF8F0] border border-dashed border-[#176B38]/25 p-6 text-center text-xs text-[#617268]">
+            Run your first <Link to="/deficiency-analysis" className="font-bold text-[#166534] underline">Deficiency Analysis</Link> to inspect all 10 micronutrient risk scores here.
+          </div>
+        )}
+      </section>
+
+      {/* C. Daily Macros + Multi-Day Intake Trends (7 / 30 / 90 days) */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-5">
           {hasEntries ? (
             <MacroDistributionChart data={macroDistributionData} />
           ) : (
-            <div className="card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 h-full flex flex-col items-center justify-center text-center min-h-[300px]">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#DDF5D9] text-[#176B38] mb-3">
-                <Scale className="h-6 w-6" />
-              </div>
-              <h3 className="text-base font-extrabold text-[#202B25] font-display">
-                Macronutrient Split
-              </h3>
-              <p className="mt-1.5 text-xs text-[#617268] max-w-xs leading-relaxed">
-                No food entries recorded today yet. Once you log meals in Food Diary, your real
-                caloric split will appear here.
-              </p>
-              <Link
-                to="/food-diary"
-                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#166534] text-white px-4 py-2 text-xs font-semibold hover:bg-[#14532D] transition-colors"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Food Entry
-              </Link>
-            </div>
+            <NutrientIntakeChart data={barChartData} />
           )}
+        </div>
+
+        <div className="lg:col-span-7 card-floating rounded-3xl p-6 border border-[#176B38]/10 bg-white flex flex-col justify-between">
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 className="text-base font-extrabold text-[#202B25] font-display flex items-center gap-2">
+                  <LineChartIcon className="h-4.5 w-4.5 text-[#176B38]" />
+                  <span>Nutrient Intake Trends ({trendDays} Days)</span>
+                </h3>
+                <p className="text-xs text-[#617268] mt-0.5">
+                  Logged days only ({intakeTrends?.logged_days_count ?? 0}/{trendDays} days recorded) • Unlogged days stay blank
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={trendMetric}
+                  onChange={(e) => setTrendMetric(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-[#F8FAF7] px-2.5 py-1.5 text-xs font-semibold text-[#1E293B]"
+                  aria-label="Select nutrient trend metric"
+                >
+                  {TREND_METRIC_OPTIONS.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+
+                {[7, 30, 90].map((dOpt) => (
+                  <button
+                    key={dOpt}
+                    type="button"
+                    onClick={() => setTrendDays(dOpt)}
+                    className={`rounded-xl px-2.5 py-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                      trendDays === dOpt
+                        ? 'bg-[#166534] text-white'
+                        : 'bg-[#F8FAF7] text-[#4D5E54] hover:bg-[#DCFCE7]'
+                    }`}
+                  >
+                    {dOpt}d
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {isOverviewLoading ? (
+              <div className="h-60 flex items-center justify-center text-xs text-[#617268]">
+                <Loader2 className="h-5 w-5 animate-spin text-[#166534] mr-2" />
+                Loading trend window...
+              </div>
+            ) : (intakeTrends?.logged_days_count ?? 0) === 0 ? (
+              <div className="h-60 rounded-2xl bg-[#FAF8F0] border border-dashed border-[#176B38]/20 flex flex-col items-center justify-center text-center p-6">
+                <p className="text-xs font-bold text-[#202B25]">Insufficient intake data for {trendDays}-day trend</p>
+                <p className="text-[11px] text-[#617268] mt-1 max-w-sm">
+                  No Food Diary logs found in this window. Log meals to see accurate calorie, protein, and micronutrient curves.
+                </p>
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height={250}>
+                  <LineChart data={intakeTrends?.series || []} margin={{ top: 8, right: 12, left: -12, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(23, 107, 56, 0.08)" />
+                    <XAxis
+                      dataKey="date"
+                      tickFormatter={(val) => String(val).slice(5)}
+                      tick={{ fill: '#617268', fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis tick={{ fill: '#617268', fontSize: 11 }} axisLine={false} tickLine={false} />
+                    <Tooltip content={<TrendTooltip />} />
+                    <Line
+                      type="monotone"
+                      dataKey={trendMetric}
+                      name={activeMetricMeta.label}
+                      stroke="#166534"
+                      strokeWidth={2.5}
+                      dot={{ r: 3.5, fill: '#10B981' }}
+                      connectNulls={false}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
         </div>
       </section>
 
-      {/* D & E. Today's Food Diary + Daily Health Summary */}
+      {/* D & E. Interactive Food Diary Calendar Viewer + Active 7-Day Meal Plan Card */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* D. Today's Food Diary */}
-        <div className="lg:col-span-7 card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10">
-          <div className="flex items-center justify-between gap-4 mb-5">
+        <div className="lg:col-span-7 card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-extrabold text-[#202B25] font-display flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-[#176B38]" />
-                Today&apos;s Food Diary
+                <Calendar className="h-4.5 w-4.5 text-[#176B38]" />
+                <span>Food Diary Calendar View</span>
               </h3>
               <p className="text-xs text-[#617268] mt-0.5">
-                Logged meals and food items for today
+                Pick any date to inspect logged meals for that specific day
               </p>
             </div>
-            <Link
-              to="/food-diary"
-              className="inline-flex items-center gap-1.5 rounded-2xl bg-[#FAF8F0] border border-[#176B38]/15 px-3.5 py-1.5 text-xs font-bold text-[#176B38] hover:bg-[#DDF5D9]/70 transition-colors shadow-2xs"
-            >
-              <span>Full Diary</span>
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-          </div>
-
-          {isLoading ? (
-            <div className="py-12 text-center">
-              <Loader2 className="h-6 w-6 animate-spin text-[#166534] mx-auto mb-2" />
-              <p className="text-xs text-[#617268]">Loading your food diary...</p>
-            </div>
-          ) : !hasEntries ? (
-            <div className="rounded-2xl bg-[#FAF8F0]/90 border border-dashed border-[#176B38]/25 p-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#DDF5D9] text-[#176B38] mx-auto mb-3">
-                <UtensilsCrossed className="h-6 w-6" />
-              </div>
-              <h4 className="text-sm font-extrabold text-[#202B25] font-display">
-                Your nutrition journey starts here.
-              </h4>
-              <p className="text-xs text-[#617268] mt-1 max-w-sm mx-auto leading-relaxed">
-                No meals recorded yet today. Add your breakfast, lunch, or snacks to track your
-                daily calories and macronutrients.
-              </p>
+            <div className="flex items-center gap-2">
+              <input
+                type="date"
+                value={selectedDate}
+                max={todayIso}
+                onChange={(e) => setSelectedDate(e.target.value || todayIso)}
+                className="rounded-xl border border-[#176B38]/20 bg-[#FAF8F0] px-3 py-1.5 text-xs font-bold text-[#176B38]"
+                aria-label="Select diary calendar date"
+              />
               <Link
                 to="/food-diary"
-                className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white px-4 py-2 text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-1 rounded-xl bg-[#FAF8F0] border border-[#176B38]/15 px-3 py-1.5 text-xs font-bold text-[#176B38] hover:bg-[#DDF5D9]/70"
+              >
+                <span>Open Diary</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </div>
+
+          {/* 14-day quick interactive date strip */}
+          {recentCalendarStrip.length > 0 && (
+            <div className="grid grid-cols-7 gap-1.5">
+              {recentCalendarStrip.map((cd) => {
+                const isSel = cd.date === selectedDate;
+                return (
+                  <button
+                    key={cd.date}
+                    type="button"
+                    onClick={() => setSelectedDate(cd.date)}
+                    className={`rounded-xl p-2 text-center border text-[10px] transition-colors cursor-pointer ${
+                      isSel
+                        ? 'bg-[#166534] text-white border-[#166534]'
+                        : cd.has_logs
+                        ? 'bg-[#DDF5D9]/70 text-[#176B38] border-[#176B38]/20 hover:bg-[#DDF5D9]'
+                        : 'bg-[#FAF8F0] text-slate-500 border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="font-extrabold">{cd.date.slice(5)}</div>
+                    <div className="mt-0.5 truncate">
+                      {cd.has_logs ? `${cd.calories ?? 0} cal` : 'Empty'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {isLoading ? (
+            <div className="py-10 text-center">
+              <Loader2 className="h-6 w-6 animate-spin text-[#166534] mx-auto mb-2" />
+              <p className="text-xs text-[#617268]">Loading diary records...</p>
+            </div>
+          ) : !hasEntries ? (
+            <div className="rounded-2xl bg-[#FAF8F0]/90 border border-dashed border-[#176B38]/25 p-6 text-center">
+              <UtensilsCrossed className="h-6 w-6 text-[#176B38] mx-auto mb-2" />
+              <h4 className="text-xs font-extrabold text-[#202B25]">No meals logged on {selectedDate}</h4>
+              <Link
+                to="/food-diary"
+                className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#166534] text-white px-3.5 py-1.5 text-xs font-semibold"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Log First Meal
+                Log Meal
               </Link>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {meals.map((mealGroup) => {
                 const MealIcon = MEAL_ICONS[mealGroup.meal] || Sun;
                 const mealCalories = mealGroup.items.reduce((sum, f) => sum + Number(f.calories || 0), 0);
-
                 return (
-                  <div
-                    key={mealGroup.id}
-                    className="rounded-2xl bg-[#FAF8F0]/85 border border-[#176B38]/10 p-4 hover:border-[#176B38]/30 transition-all shadow-2xs"
-                  >
-                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#176B38]/10">
+                  <div key={mealGroup.id} className="rounded-2xl bg-[#FAF8F0]/85 border border-[#176B38]/10 p-3.5">
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#176B38]/10">
                       <div className="flex items-center gap-2">
-                        <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#DDF5D9] text-[#176B38] border border-[#176B38]/15">
-                          <MealIcon className="h-4 w-4" />
-                        </span>
-                        <div>
-                          <h4 className="text-sm font-extrabold text-[#202B25] font-display">
-                            {mealGroup.meal}
-                          </h4>
-                          <span className="text-[11px] text-[#617268] font-medium">
-                            {mealGroup.items.length} item{mealGroup.items.length === 1 ? '' : 's'}
-                          </span>
-                        </div>
+                        <MealIcon className="h-4 w-4 text-[#176B38]" />
+                        <h4 className="text-xs font-extrabold text-[#202B25]">{mealGroup.meal}</h4>
                       </div>
-                      <span className="text-xs font-bold text-[#176B38] bg-[#DDF5D9]/60 px-2 py-0.5 rounded-full border border-[#176B38]/10">
-                        {mealCalories} kcal
-                      </span>
+                      <span className="text-[11px] font-bold text-[#176B38]">{mealCalories} kcal</span>
                     </div>
-
-                    <ul className="mt-3 space-y-1.5">
+                    <ul className="mt-2 space-y-1">
                       {mealGroup.items.map((food) => (
-                        <li
-                          key={food.id}
-                          className="flex items-center justify-between text-xs text-[#4D5E54]"
-                        >
-                          <span className="flex items-center gap-2 font-medium text-[#202B25] truncate pr-2">
-                            <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] shrink-0" />
-                            <span className="truncate">{food.food_name || food.name}</span>
-                          </span>
-                          <span className="text-[#617268] font-medium shrink-0">
-                            {food.calories} kcal
-                          </span>
+                        <li key={food.id} className="flex justify-between text-[11px] text-[#4D5E54]">
+                          <span className="truncate pr-2">{food.food_name || food.name}</span>
+                          <span className="font-semibold shrink-0">{food.calories} kcal</span>
                         </li>
                       ))}
                     </ul>
@@ -424,107 +681,290 @@ export default function Dashboard() {
           )}
         </div>
 
-        {/* E. Daily Health Summary */}
-        <div className="lg:col-span-5 card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-5">
+        {/* E. Active 7-Day Meal Plan & Health Records Summary */}
+        <div className="lg:col-span-5 card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 flex flex-col justify-between space-y-4">
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
               <div>
                 <h3 className="text-base font-extrabold text-[#202B25] font-display flex items-center gap-2">
-                  <span className="h-2 w-2 rounded-full bg-[#10B981]" />
-                  Daily Health Summary
+                  <CalendarDays className="h-4.5 w-4.5 text-[#176B38]" />
+                  <span>7-Day Meal Plan Viewer</span>
                 </h3>
-                <p className="text-xs text-[#617268] mt-0.5">
-                  Calculated directly from your saved records
+                <p className="text-xs text-[#617268] mt-0.5">Active dietary schedule &amp; adherence</p>
+              </div>
+              <Link
+                to="/recommendations#meal-plan"
+                className="text-xs font-bold text-[#176B38] hover:text-[#10B981] inline-flex items-center gap-1"
+              >
+                <span>Open Planner</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+
+            {mealPlanOverview && !mealPlanOverview.schema_ready ? (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-900">
+                Execute `Backend/ml_engine/weeks5_6_schema_additive.sql` in Supabase to enable persistent 7-Day Meal Plans.
+              </div>
+            ) : mealPlanOverview?.plan ? (
+              <div className="space-y-3">
+                <div className="rounded-2xl bg-[#FAF8F0] border border-[#176B38]/15 p-4">
+                  <p className="text-xs font-extrabold text-[#202B25]">{mealPlanOverview.plan.plan_title}</p>
+                  <p className="text-[11px] text-[#617268] mt-0.5">
+                    {mealPlanOverview.plan.start_date} → {mealPlanOverview.plan.end_date}
+                  </p>
+                  <div className="mt-3">
+                    <div className="flex justify-between text-xs font-bold text-[#176B38] mb-1">
+                      <span>Plan Adherence</span>
+                      <span>
+                        {mealPlanOverview.plan.adherence?.adherence_percentage ?? 0}% (
+                        {mealPlanOverview.plan.adherence?.completed_meals ?? 0}/
+                        {mealPlanOverview.plan.adherence?.total_scheduled_meals ?? 35})
+                      </span>
+                    </div>
+                    <ProgressBar
+                      value={mealPlanOverview.plan.adherence?.completed_meals ?? 0}
+                      max={mealPlanOverview.plan.adherence?.total_scheduled_meals ?? 35}
+                      color="forest"
+                      height="h-2"
+                    />
+                  </div>
+                </div>
+
+                {mealPlanOverview.plan.days?.[0]?.meals?.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-bold uppercase text-[#617268]">Day 1 Scheduled Preview</p>
+                    {mealPlanOverview.plan.days[0].meals.slice(0, 3).map((m) => (
+                      <div key={m.id || m.meal_slot} className="rounded-xl bg-[#F8FAF7] border border-slate-200/70 px-3 py-2 flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[#1E293B] truncate pr-2">
+                          <span className="text-[#166534] font-bold">{m.meal_slot}:</span> {m.dish_name}
+                        </span>
+                        <span className="text-[11px] text-[#64748B] capitalize shrink-0">{m.adherence_status}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="rounded-2xl bg-[#FAF8F0] border border-dashed border-[#176B38]/25 p-5 text-center">
+                <p className="text-xs font-bold text-[#202B25]">No active 7-day meal plan yet</p>
+                <Link
+                  to="/recommendations#meal-plan"
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#166534] text-white px-3.5 py-1.5 text-xs font-semibold"
+                >
+                  Build Meal Plan
+                </Link>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3 text-center pt-1">
+              <Link to="/blood-reports" className="rounded-xl bg-[#FAF8F0] p-3 border border-[#176B38]/10">
+                <p className="text-[11px] font-bold uppercase text-[#617268]">Blood Reports</p>
+                <p className="text-lg font-extrabold text-[#176B38] font-display mt-0.5">
+                  {activeData?.reports_count ?? 0}
                 </p>
-              </div>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[#DDF5D9] border border-[#176B38]/15 px-3 py-1 text-xs font-bold text-[#176B38]">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {hasEntries ? 'Active Log' : 'Ready'}
-              </span>
+              </Link>
+              <Link to="/symptom-assessment" className="rounded-xl bg-[#FAF8F0] p-3 border border-[#176B38]/10">
+                <p className="text-[11px] font-bold uppercase text-[#617268]">Assessments</p>
+                <p className="text-lg font-extrabold text-[#176B38] font-display mt-0.5">
+                  {activeData?.assessments_count ?? 0}
+                </p>
+              </Link>
             </div>
-
-            <div className="space-y-4">
-              {/* Calorie Consumption */}
-              <div className="rounded-2xl bg-[#FAF8F0]/85 p-4 border border-[#176B38]/10">
-                <div className="flex items-center justify-between text-xs mb-2">
-                  <span className="flex items-center gap-2 font-bold text-[#202B25]">
-                    <Flame className="h-4 w-4 text-[#176B38]" />
-                    Daily Calorie Consumption
-                  </span>
-                  <span className="font-extrabold text-[#176B38]">
-                    {totals.calories.toLocaleString()} / {targets.calories.toLocaleString()} kcal
-                  </span>
-                </div>
-                <ProgressBar value={totals.calories} max={targets.calories} color="forest" height="h-2" />
-              </div>
-
-              {/* Protein Progress */}
-              <div className="rounded-2xl bg-[#FAF8F0]/85 p-4 border border-[#176B38]/10">
-                <div className="flex items-center justify-between text-xs mb-2">
-                  <span className="flex items-center gap-2 font-bold text-[#202B25]">
-                    <Beef className="h-4 w-4 text-[#176B38]" />
-                    Protein Progress
-                  </span>
-                  <span className="font-extrabold text-[#176B38]">
-                    {totals.protein} / {targets.protein} g (
-                    {targets.protein ? Math.round((totals.protein / targets.protein) * 100) : 0}%)
-                  </span>
-                </div>
-                <ProgressBar value={totals.protein} max={targets.protein} color="emerald" height="h-2" />
-              </div>
-
-              {/* Saved Health Records Snapshot */}
-              <div className="rounded-2xl bg-[#FAF8F0]/85 p-4 border border-[#176B38]/10 grid grid-cols-2 gap-3 text-center">
-                <Link
-                  to="/blood-reports"
-                  className="rounded-xl bg-white p-3 border border-[#176B38]/10 hover:border-[#176B38]/30 transition-colors"
-                >
-                  <p className="text-[11px] font-bold uppercase text-[#617268]">Blood Reports</p>
-                  <p className="text-lg font-extrabold text-[#176B38] font-display mt-0.5">
-                    {summary?.reports_count ?? 0}
-                  </p>
-                </Link>
-                <Link
-                  to="/symptom-assessment"
-                  className="rounded-xl bg-white p-3 border border-[#176B38]/10 hover:border-[#176B38]/30 transition-colors"
-                >
-                  <p className="text-[11px] font-bold uppercase text-[#617268]">Assessments</p>
-                  <p className="text-lg font-extrabold text-[#176B38] font-display mt-0.5">
-                    {summary?.assessments_count ?? 0}
-                  </p>
-                </Link>
-              </div>
-
-              {/* Profile Context Note */}
-              <div className="rounded-2xl bg-[#DDF5D9]/60 p-4 border border-[#176B38]/20">
-                <div className="flex items-start gap-3">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-white text-[#176B38] shadow-xs border border-[#176B38]/15">
-                    <Scale className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <p className="text-xs font-extrabold text-[#176B38] font-display">
-                      Target Reference ({displayGoal})
-                    </p>
-                    <p className="mt-1 text-xs text-[#4D5E54] leading-relaxed">
-                      Daily macro targets are calculated transparently from your saved weight and goal.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-5 pt-4 border-t border-[#176B38]/10 flex items-center justify-between text-xs">
-            <span className="text-[#617268] font-medium">Educational nutrition guide</span>
-            <Link
-              to="/recommendations"
-              className="font-bold text-[#176B38] hover:text-[#10B981] inline-flex items-center gap-1 transition-colors"
-            >
-              View Guide
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
           </div>
         </div>
+      </section>
+
+      {/* F. LONGITUDINAL PROGRESS TRACKER (#progress) */}
+      <section id="progress" className="card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 bg-white space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h3 className="text-base font-extrabold text-[#202B25] font-display flex items-center gap-2">
+              <Flag className="h-4.5 w-4.5 text-[#176B38]" />
+              <span>Longitudinal Progress Tracker (Baseline &amp; 4 / 8 / 12-Week Milestones)</span>
+            </h3>
+            <p className="text-xs text-[#617268] mt-0.5">
+              Compares baseline vs follow-up deficiency scores, confirmed blood biomarkers, and real meal plan adherence
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCaptureBaseline}
+              disabled={isSavingBaseline || (progressSummary?.has_baseline ?? false)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] disabled:opacity-50 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
+            >
+              {isSavingBaseline ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+              <span>{progressSummary?.has_baseline ? 'Baseline Captured' : 'Capture Baseline'}</span>
+            </button>
+
+            <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#F8FAF7] border border-slate-200 p-1">
+              <select
+                value={selectedMilestoneWeek}
+                onChange={(e) => setSelectedMilestoneWeek(Number(e.target.value))}
+                className="bg-transparent px-2 py-1 text-xs font-bold text-[#1E293B]"
+                aria-label="Select milestone week"
+              >
+                <option value={4}>Week 4</option>
+                <option value={8}>Week 8</option>
+                <option value={12}>Week 12</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleRecordMilestone}
+                disabled={isSavingMilestone}
+                className="rounded-lg bg-[#10B981] hover:bg-[#059669] text-white px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isSavingMilestone ? 'Saving...' : 'Record Milestone'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {progressOverview && !progressOverview.schema_ready ? (
+          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>
+              Execute <code className="font-mono font-bold">Backend/ml_engine/weeks5_6_schema_additive.sql</code> in Supabase SQL Editor to enable baseline and 4/8/12-week progress persistence.
+            </span>
+          </div>
+        ) : (
+          <>
+            {progressSummary?.reliability_warnings?.length > 0 && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 space-y-1">
+                {progressSummary.reliability_warnings.map((w, idx) => (
+                  <p key={idx} className="text-xs text-amber-900 flex items-start gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                    <span>{w}</span>
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {/* 4 Milestone Checkpoint Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {(progressSummary?.milestones || [
+                { milestone_week: 0, label: 'Baseline', status: 'pending' },
+                { milestone_week: 4, label: 'Week 4', status: 'Insufficient data' },
+                { milestone_week: 8, label: 'Week 8', status: 'Insufficient data' },
+                { milestone_week: 12, label: 'Week 12', status: 'Insufficient data' },
+              ]).map((ms) => {
+                const recorded = ms.status === 'recorded' && ms.snapshot;
+                return (
+                  <div
+                    key={ms.milestone_week}
+                    className={`rounded-2xl p-4 border ${
+                      recorded ? 'bg-[#DDF5D9]/55 border-[#176B38]/25' : 'bg-[#FAF8F0] border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold text-[#202B25]">{ms.label}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          recorded ? 'bg-[#166534] text-white' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {recorded ? 'Recorded' : ms.status}
+                      </span>
+                    </div>
+                    {recorded ? (
+                      <div className="mt-2 text-[11px] text-[#4D5E54] space-y-0.5">
+                        <p>Date: <strong className="text-[#1E293B]">{ms.snapshot.recorded_date}</strong></p>
+                        <p>
+                          Avg kcal (7d):{' '}
+                          <strong className="text-[#176B38]">
+                            {ms.snapshot.intake_averages?.avg_calories ?? 'Insufficient data'}
+                          </strong>
+                        </p>
+                        <p>
+                          Adherence:{' '}
+                          <strong className="text-[#176B38]">
+                            {ms.snapshot.adherence_metrics?.adherence_percentage !== null &&
+                            ms.snapshot.adherence_metrics?.adherence_percentage !== undefined
+                              ? `${ms.snapshot.adherence_metrics.adherence_percentage}%`
+                              : 'Insufficient data'}
+                          </strong>
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="mt-2 text-[11px] text-[#64748B]">
+                        {ms.milestone_week === 0
+                          ? 'Click "Capture Baseline" when ready to begin tracking.'
+                          : 'Insufficient data — capture after completing this milestone window.'}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Comparisons Grid: Deficiency Deltas + Confirmed Blood Biomarkers */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Deficiency Score Changes */}
+              <div className="rounded-2xl bg-[#FAF8F0]/80 border border-[#176B38]/10 p-4 space-y-3">
+                <h4 className="text-xs font-extrabold text-[#202B25] uppercase tracking-wider">
+                  Deficiency Risk Score Progression
+                </h4>
+                {progressSummary?.deficiency_comparison?.status === 'available' ? (
+                  <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                    {progressSummary.deficiency_comparison.deltas.map((d) => (
+                      <div key={d.nutrient_key} className="rounded-xl bg-white border border-slate-200/70 px-3 py-2 flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#1E293B]">{d.label}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[#64748B]">{d.baseline_risk_pct ?? '—'}% → {d.current_risk_pct ?? '—'}%</span>
+                          {d.delta_pct !== null && (
+                            <span
+                              className={`inline-flex items-center gap-0.5 font-bold ${
+                                d.delta_pct < 0 ? 'text-[#166534]' : d.delta_pct > 0 ? 'text-rose-700' : 'text-slate-600'
+                              }`}
+                            >
+                              {d.delta_pct < 0 ? <TrendingDown className="h-3 w-3" /> : d.delta_pct > 0 ? <TrendingUp className="h-3 w-3" /> : null}
+                              {d.delta_pct > 0 ? `+${d.delta_pct}%` : `${d.delta_pct}%`}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#64748B]">
+                    {progressSummary?.deficiency_comparison?.message ||
+                      'Insufficient data — capture a baseline and a follow-up analysis to compare risk scores.'}
+                  </p>
+                )}
+              </div>
+
+              {/* Confirmed Blood Report Changes */}
+              <div className="rounded-2xl bg-[#FAF8F0]/80 border border-[#176B38]/10 p-4 space-y-3">
+                <h4 className="text-xs font-extrabold text-[#202B25] uppercase tracking-wider flex items-center gap-1.5">
+                  <FlaskConical className="h-3.5 w-3.5 text-[#176B38]" />
+                  <span>Confirmed Blood Report Changes</span>
+                </h4>
+                {progressSummary?.biomarker_comparison?.status === 'available' ? (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] text-[#617268]">
+                      Confirmed reports: {progressSummary.biomarker_comparison.baseline_report_date} →{' '}
+                      {progressSummary.biomarker_comparison.latest_report_date}
+                    </p>
+                    {progressSummary.biomarker_comparison.markers.map((m) => (
+                      <div key={m.biomarker} className="rounded-xl bg-white border border-slate-200/70 px-3 py-2 flex items-center justify-between text-xs">
+                        <span className="font-bold capitalize text-[#1E293B]">{m.biomarker.replace('_', ' ')}</span>
+                        <span className="text-[#4D5E54] font-semibold">
+                          {m.baseline_value} → {m.latest_value} {m.unit || ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-[#64748B]">
+                    {progressSummary?.biomarker_comparison?.message ||
+                      'Insufficient data — at least two confirmed blood reports on separate dates are needed.'}
+                  </p>
+                )}
+              </div>
+            </div>
+          </>
+        )}
       </section>
     </div>
   );

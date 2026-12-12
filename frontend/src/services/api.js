@@ -283,6 +283,11 @@ export const healthProfileAPI = {
 
 export const dashboardAPI = {
   getSummary: (dateStr) => api.get('/api/dashboard/summary', dateStr ? { date: dateStr } : null),
+  getOverview: (dateStr, days = 7) =>
+    api.get('/api/dashboard/overview', {
+      ...(dateStr ? { date: dateStr } : {}),
+      days,
+    }),
 };
 
 export const symptomAssessmentAPI = {
@@ -322,6 +327,40 @@ export const bloodReportsAPI = {
 
 export const recommendationsAPI = {
   get: () => api.get('/api/recommendations'),
+  generate: (payload = {}) => api.post('/api/recommendations/generate', payload),
+  getLatest: () => api.get('/api/recommendations/latest'),
+  getHistory: () => api.get('/api/recommendations/history'),
+  getFoods: (params = {}) => api.get('/api/recommendations/foods', params),
+};
+
+export const mealPlansAPI = {
+  generate: (payload = {}) => api.post('/api/meal-plans/generate', payload),
+  getLatest: () => api.get('/api/meal-plans/latest'),
+  listHistory: () => api.get('/api/meal-plans/history'),
+  getById: (planId) => api.get(`/api/meal-plans/${encodeURIComponent(planId)}`),
+  replaceMeal: (planId, payload) =>
+    api.post(`/api/meal-plans/${encodeURIComponent(planId)}/replace-meal`, payload),
+  regenerateDay: (planId, dayNumber) =>
+    api.post(`/api/meal-plans/${encodeURIComponent(planId)}/regenerate-day`, {
+      day_number: dayNumber,
+    }),
+  completeMeal: (planId, payload) =>
+    api.post(`/api/meal-plans/${encodeURIComponent(planId)}/complete-meal`, payload),
+};
+
+export const recipesAPI = {
+  search: (query = '', includeExternal = true) =>
+    api.get('/api/recipes/search', { query, include_external: includeExternal }),
+  getDetails: (dishName, preferExternal = false) =>
+    api.get('/api/recipes/details', { dish_name: dishName, prefer_external: preferExternal }),
+};
+
+export const progressAPI = {
+  createBaseline: (payload = {}) => api.post('/api/progress/baseline', payload),
+  recordSnapshot: (payload = {}) => api.post('/api/progress/snapshot', payload),
+  getSummary: () => api.get('/api/progress/summary'),
+  getTimeline: () => api.get('/api/progress/timeline'),
+  getMilestones: () => api.get('/api/progress/milestones'),
 };
 
 export const deficiencyAPI = {
