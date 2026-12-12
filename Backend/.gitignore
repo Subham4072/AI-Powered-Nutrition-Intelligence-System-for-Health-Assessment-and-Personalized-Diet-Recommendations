@@ -12,16 +12,24 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Environment files
+# Environment files & Secrets
 .env
 .env.*
+.env*.local
 !.env.example
-*.log
+*.pem
+*.key
 
-# Testing, Cache & Temp Uploads
+# Logs, Testing, Cache & Temp Uploads
+logs/
+*.log
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 uploads/
+tmp/
+*.tmp
 *.db
 *.sqlite
 *.sqlite3

@@ -7,10 +7,12 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# Node modules
+# Node & Vite caches/builds
 node_modules
+.vite
 dist
 dist-ssr
+coverage
 *.local
 
 # Environment Variables & Secrets
