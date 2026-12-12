@@ -8,7 +8,7 @@ Pydantic Request Schemas for Vitanex AI Weeks 5-6 APIs:
 from __future__ import annotations
 
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class RecommendationGenerateRequest(BaseModel):
@@ -43,7 +43,16 @@ class ReplaceMealRequest(BaseModel):
 
 class MealIngredientEditItem(BaseModel):
     food_id: str = Field(..., min_length=1)
-    grams: float = Field(..., gt=0, le=2000)
+    grams: Optional[float] = Field(default=None, gt=0, le=2000)
+    quantity: Optional[float] = Field(default=None, gt=0, le=2000)
+    unit: Optional[str] = Field(default="g", max_length=20)
+
+    @model_validator(mode="after")
+    def _ensure_quantity(self) -> "MealIngredientEditItem":
+        val = self.quantity if self.quantity is not None else self.grams
+        if val is None or val <= 0 or val > 2000:
+            raise ValueError("Ingredient quantity/grams must be between 0 and 2000.")
+        return self
 
 
 class UpdateMealIngredientsRequest(BaseModel):
@@ -79,4 +88,43 @@ class ProgressSnapshotRequest(BaseModel):
     prediction_id: Optional[str] = Field(default=None)
     blood_report_id: Optional[str] = Field(default=None)
     meal_plan_id: Optional[str] = Field(default=None)
+
+
+class ActivateMealPlanRequest(BaseModel):
+    activation_start_date: Optional[str] = Field(
+        default=None,
+        description="Optional YYYY-MM-DD local date when the 7-day cycle starts (defaults to user's local today).",
+    )
+    timezone: Optional[str] = Field(
+        default=None,
+        max_length=80,
+        description="IANA timezone identifier (e.g., Asia/Kolkata, America/New_York).",
+    )
+    replace_existing: bool = Field(
+        default=False,
+        description="Set true when user confirms replacing an already active meal plan.",
+    )
+
+
+class ConsumePlannedMealRequest(BaseModel):
+    servings_consumed: float = Field(default=1.0, gt=0, le=10.0)
+    notes: Optional[str] = Field(default=None, max_length=500)
+
+
+class ModifyPlannedMealRequest(BaseModel):
+    scope: str = Field(
+        default="this_date",
+        description="Customization scope: 'this_date' (only this date) or 'future_repetitions' (update recurring template).",
+    )
+    replacement_template_id: Optional[str] = Field(
+        default=None,
+        description="Optional template_id chosen from /alternatives when using Change with Suggestions.",
+    )
+    dish_name: Optional[str] = Field(default=None, max_length=160)
+    ingredients: Optional[List[MealIngredientEditItem]] = Field(
+        default=None,
+        min_length=1,
+        max_length=25,
+    )
+    notes: Optional[str] = Field(default=None, max_length=500)
 

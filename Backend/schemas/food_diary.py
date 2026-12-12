@@ -13,6 +13,7 @@ CANONICAL_MEAL_MAP = {
     "lunch": "Lunch",
     "snacks": "Snacks",
     "snack": "Snacks",
+    "morning snack": "Snacks",
     "evening snack": "Snacks",
     "dinner": "Dinner",
 }
@@ -98,6 +99,8 @@ class FoodDiaryCreate(BaseModel):
     reference_nutrition: Optional[ReferenceNutritionSchema] = None
     consumed_at: Optional[str] = Field(None, description="YYYY-MM-DD consumption date")
     consumption_date: Optional[str] = Field(None, description="Alias for consumed_at")
+    planned_occurrence_id: Optional[str] = Field(None, description="Optional UUID of linked meal_plan_occurrences row")
+    source_meal_plan_id: Optional[str] = Field(None, description="Optional UUID of originating meal_plans row")
 
     @field_validator("food_name")
     @classmethod
@@ -127,8 +130,8 @@ class FoodDiaryCreate(BaseModel):
     @classmethod
     def check_food_source(cls, v: Optional[str]) -> str:
         clean = (v or "manual").strip().lower()
-        if clean not in ("usda", "openfoodfacts", "off", "ifct", "curated", "manual"):
-            raise ValueError("food_source must be 'ifct', 'usda', 'openfoodfacts', or 'manual'.")
+        if clean not in ("usda", "openfoodfacts", "off", "ifct", "curated", "manual", "meal_plan"):
+            raise ValueError("food_source must be 'ifct', 'usda', 'openfoodfacts', 'meal_plan', or 'manual'.")
         return "openfoodfacts" if clean == "off" else clean
 
     @model_validator(mode="after")

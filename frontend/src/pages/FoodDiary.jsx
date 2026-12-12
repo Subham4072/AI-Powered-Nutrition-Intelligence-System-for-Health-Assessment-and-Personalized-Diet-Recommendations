@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import {
   Plus,
   Calendar,
+  CalendarDays,
   ChevronLeft,
   ChevronRight,
   Flame,
@@ -23,12 +25,22 @@ import {
   Database,
   Pill,
   X,
+  ArrowLeftRight,
+  SlidersHorizontal,
+  SkipForward,
+  ArrowRight,
+  AlertTriangle,
 } from 'lucide-react';
 import Modal from '../components/Modal';
 import ProgressBar from '../components/ProgressBar';
+import {
+  ChangeMealModal,
+  EditIngredientsModal,
+  formatNutrientAmount,
+} from '../components/MealCustomizationModals';
 import { useAuth } from '../context/AuthContext';
 import { useNutritionCache } from '../context/NutritionCacheContext';
-import { foodsAPI } from '../services/api';
+import { foodDiaryAPI, foodsAPI } from '../services/api';
 import { useToast } from '../components/Toast';
 import { getLocalDateIso, shiftIsoDate, formatReadableDate } from '../utils/dateUtils';
 import {
@@ -73,9 +85,17 @@ function formatMacroCell(val, unit = 'g') {
 
 export default function FoodDiary() {
   const todayIso = getLocalDateIso();
+  const userTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    } catch {
+      return 'UTC';
+    }
+  }, []);
   const { profile } = useAuth();
   const {
     fetchFoodDiary,
+    fetchDashboardSummary,
     getCachedDiary,
     addFoodEntry,
     updateFoodEntry,
@@ -141,6 +161,22 @@ export default function FoodDiary() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
 
+  // Synchronized Today's Meal Plan state (Planned vs Actual separation)
+  const [plannedData, setPlannedData] = useState(null);
+  const [plannedLoading, setPlannedLoading] = useState(true);
+  const [plannedSchemaWarning, setPlannedSchemaWarning] = useState(null);
+  const [busyOccurrenceId, setBusyOccurrenceId] = useState(null);
+  const [changeOccModalOpen, setChangeOccModalOpen] = useState(false);
+  const [changeOccLoading, setChangeOccLoading] = useState(false);
+  const [changeOccSaving, setChangeOccSaving] = useState(false);
+  const [changeOccTarget, setChangeOccTarget] = useState(null);
+  const [changeOccPayload, setChangeOccPayload] = useState(null);
+  const [editOccModalOpen, setEditOccModalOpen] = useState(false);
+  const [editOccLoading, setEditOccLoading] = useState(false);
+  const [editOccSaving, setEditOccSaving] = useState(false);
+  const [editOccTarget, setEditOccTarget] = useState(null);
+  const [editCompatibleIngredients, setEditCompatibleIngredients] = useState([]);
+
   const actionLockRef = useRef(false);
 
   // Sync local view when cache updates
@@ -193,9 +229,178 @@ export default function FoodDiary() {
     [fetchFoodDiary, getCachedDiary, showToast]
   );
 
+  const loadPlannedMeals = useCallback(
+    async (dateStr) => {
+      setPlannedLoading(true);
+      setPlannedSchemaWarning(null);
+      try {
+        const res = await foodDiaryAPI.getPlannedMeals(dateStr, userTimezone);
+        setPlannedData(res?.data || null);
+      } catch (err) {
+        if (err?.status === 503) {
+          setPlannedSchemaWarning(err.message);
+        }
+        setPlannedData(null);
+      } finally {
+        setPlannedLoading(false);
+      }
+    },
+    [userTimezone]
+  );
+
   useEffect(() => {
     loadDiary(selectedDate);
-  }, [selectedDate, loadDiary]);
+    loadPlannedMeals(selectedDate);
+  }, [selectedDate, loadDiary, loadPlannedMeals]);
+
+  const handleConfirmConsumeOccurrence = async (occ) => {
+    if (!occ?.occurrence_id || busyOccurrenceId) return;
+    setBusyOccurrenceId(occ.occurrence_id);
+    try {
+      const res = await foodDiaryAPI.consumePlannedMeal(occ.occurrence_id, { servings_consumed: 1.0 });
+      const data = res?.data || {};
+      await Promise.all([
+        loadDiary(selectedDate, true),
+        loadPlannedMeals(selectedDate),
+        fetchDashboardSummary(selectedDate, { force: true }).catch(() => {}),
+      ]);
+      showToast({
+        title: data.already_recorded ? 'Already Recorded' : 'Logged to Food Diary',
+        message: data.message || `${occ.dish_name} recorded as consumed.`,
+        type: data.already_recorded ? 'info' : 'success',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Could Not Log Meal',
+        message: err?.message || 'Unable to mark planned meal as eaten.',
+        type: 'error',
+      });
+    } finally {
+      setBusyOccurrenceId(null);
+    }
+  };
+
+  const handleSkipOccurrence = async (occ) => {
+    if (!occ?.occurrence_id || busyOccurrenceId) return;
+    setBusyOccurrenceId(occ.occurrence_id);
+    try {
+      const res = await foodDiaryAPI.skipPlannedMeal(occ.occurrence_id);
+      await Promise.all([
+        loadDiary(selectedDate, true),
+        loadPlannedMeals(selectedDate),
+        fetchDashboardSummary(selectedDate, { force: true }).catch(() => {}),
+      ]);
+      showToast({
+        title: 'Meal Skipped',
+        message: res?.data?.message || `${occ.meal_slot} marked as skipped (not counted as consumed).`,
+        type: 'info',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Skip Failed',
+        message: err?.message || 'Unable to skip planned meal.',
+        type: 'error',
+      });
+    } finally {
+      setBusyOccurrenceId(null);
+    }
+  };
+
+  const handleOpenChangeOccurrence = async (occ) => {
+    if (!occ?.occurrence_id) return;
+    setChangeOccTarget(occ);
+    setChangeOccPayload(null);
+    setChangeOccModalOpen(true);
+    setChangeOccLoading(true);
+    try {
+      const res = await foodDiaryAPI.getPlannedMealAlternatives(occ.occurrence_id);
+      setChangeOccPayload(res?.data || null);
+    } catch (err) {
+      showToast({
+        title: 'Alternatives Unavailable',
+        message: err?.message || 'Could not load safe alternative suggestions.',
+        type: 'error',
+      });
+      setChangeOccModalOpen(false);
+    } finally {
+      setChangeOccLoading(false);
+    }
+  };
+
+  const handleConfirmChangeOccurrence = async (replacementTemplateId, scope) => {
+    if (!changeOccTarget?.occurrence_id || !replacementTemplateId) return;
+    setChangeOccSaving(true);
+    try {
+      const res = await foodDiaryAPI.modifyPlannedMeal(changeOccTarget.occurrence_id, {
+        scope,
+        replacement_template_id: replacementTemplateId,
+      });
+      setChangeOccModalOpen(false);
+      await loadPlannedMeals(selectedDate);
+      showToast({
+        title: 'Planned Meal Updated',
+        message: res?.data?.message || 'Updated scheduled meal.',
+        type: 'success',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Update Failed',
+        message: err?.message || 'Unable to replace planned meal.',
+        type: 'error',
+      });
+    } finally {
+      setChangeOccSaving(false);
+    }
+  };
+
+  const handleOpenEditOccurrence = async (occ) => {
+    if (!occ?.occurrence_id) return;
+    setEditOccTarget(occ);
+    setEditCompatibleIngredients([]);
+    setEditOccModalOpen(true);
+    setEditOccLoading(true);
+    try {
+      const res = await foodDiaryAPI.getPlannedMealAlternatives(occ.occurrence_id);
+      setEditCompatibleIngredients(res?.data?.compatible_ingredients || []);
+    } catch (err) {
+      showToast({
+        title: 'Catalog Error',
+        message: err?.message || 'Could not load verified allergy-safe ingredients.',
+        type: 'error',
+      });
+      setEditOccModalOpen(false);
+    } finally {
+      setEditOccLoading(false);
+    }
+  };
+
+  const handleSaveEditOccurrence = async ({ dish_name, ingredients, scope }) => {
+    if (!editOccTarget?.occurrence_id) return;
+    setEditOccSaving(true);
+    try {
+      const res = await foodDiaryAPI.modifyPlannedMeal(editOccTarget.occurrence_id, {
+        scope,
+        dish_name,
+        ingredients,
+      });
+      setEditOccModalOpen(false);
+      await loadPlannedMeals(selectedDate);
+      showToast({
+        title: 'Manual Ingredients Saved',
+        message: res?.data?.message || 'Recalculated planned meal nutrition.',
+        type: 'success',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Save Failed',
+        message: err?.message || 'Unable to save manual ingredient changes.',
+        type: 'error',
+      });
+      throw err;
+    } finally {
+      setEditOccSaving(false);
+    }
+  };
 
   const meals = diaryData?.meals || [];
   const totals = diaryData?.totals || { calories: 0, protein: 0, carbohydrates: 0, fat: 0 };
@@ -655,6 +860,7 @@ export default function FoodDiary() {
     setDeletingId(deleteTarget.id);
     try {
       await deleteFoodEntry(deleteTarget.id, selectedDate);
+      await loadPlannedMeals(selectedDate);
       showToast({
         title: 'Entry Deleted',
         message: `Removed ${deleteTarget.food_name || deleteTarget.name} from your diary.`,
@@ -757,6 +963,203 @@ export default function FoodDiary() {
           </button>
         </div>
       </section>
+
+      {/* ================================================================== */}
+      {/* SECTION 1: TODAY'S MEAL PLAN (PLANNED SCHEDULE ONLY)               */}
+      {/* ================================================================== */}
+      <section className="card-floating rounded-3xl p-5 sm:p-6 border border-[#176B38]/15 bg-white space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#DCFCE7] text-[#166534] border border-[#166534]/15">
+              <CalendarDays className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-base font-extrabold text-[#1E293B] font-display">
+                  Today&apos;s Meal Plan
+                </h3>
+                {plannedData?.schedule_state === 'active' && (
+                  <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
+                    Cycle {plannedData.cycle_number} • Day {plannedData.day_number}
+                  </span>
+                )}
+                <span className="rounded-full bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-[10px] font-bold text-[#475569]">
+                  Planned Only — Confirm eating to add to Actual Intake
+                </span>
+              </div>
+              <p className="text-xs text-[#617268] mt-0.5">
+                {plannedData?.active_plan?.plan_title
+                  ? `${plannedData.active_plan.plan_title} • ${plannedData.adherence?.today_completed ?? 0}/5 completed${
+                      plannedData.adherence?.today_skipped ? ` • ${plannedData.adherence.today_skipped} skipped` : ''
+                    }`
+                  : 'Synchronized 7-day diet schedule for your selected calendar date.'}
+              </p>
+            </div>
+          </div>
+
+          <Link
+            to="/diet-plan"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#F8FAF7] hover:bg-[#DCFCE7] border border-[#176B38]/15 px-3.5 py-2 text-xs font-bold text-[#166534] shrink-0"
+          >
+            <span>Manage 7-Day Plan</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
+
+        {plannedSchemaWarning ? (
+          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 flex items-start gap-2.5 text-xs text-amber-900">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+            <span>{plannedSchemaWarning}</span>
+          </div>
+        ) : plannedLoading ? (
+          <div className="py-6 flex items-center justify-center text-xs text-[#64748B]">
+            <Loader2 className="h-4.5 w-4.5 animate-spin text-[#166534] mr-2" />
+            Loading scheduled meals for {selectedDate}...
+          </div>
+        ) : !plannedData?.has_active_plan ? (
+          <div className="rounded-2xl bg-[#FAF8F0] border border-dashed border-[#176B38]/25 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-extrabold text-[#202B25]">
+                No Active 7-Day Meal Plan Scheduled
+              </p>
+              <p className="text-[11px] text-[#617268] mt-0.5">
+                Activate a generated plan on the Diet Plan page to automatically schedule your 5 daily meals here.
+              </p>
+            </div>
+            <Link
+              to="/diet-plan"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white px-4 py-2 text-xs font-bold shrink-0"
+            >
+              <span>Activate a Plan</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+        ) : plannedData.schedule_state === 'upcoming' ? (
+          <div className="rounded-2xl bg-[#FAF8F0] border border-[#176B38]/15 p-4 text-xs text-[#4D5E54]">
+            Your active meal plan (<strong>{plannedData.active_plan?.plan_title}</strong>) begins on{' '}
+            <strong>{plannedData.active_plan?.activation_start_date}</strong> ({plannedData.schedule_context?.days_until_start}{' '}
+            day(s) from {selectedDate}). Upcoming Day 1 preview includes{' '}
+            {(plannedData.upcoming_day1_preview || []).map((m) => m.dish_name).join(', ') || '5 meals'}.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {(plannedData.planned_meals || []).map((meal) => {
+              const isBusy = busyOccurrenceId === meal.occurrence_id;
+              const isCompleted = meal.status === 'completed';
+              const isSkipped = meal.status === 'skipped';
+              const statusPill = isCompleted
+                ? 'bg-[#DCFCE7] text-[#166534] border-[#166534]/20'
+                : isSkipped
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : meal.is_modified || meal.status === 'modified'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : 'bg-slate-100 text-slate-600 border-slate-200';
+
+              return (
+                <div
+                  key={meal.occurrence_id || meal.meal_plan_item_id}
+                  className="rounded-2xl border border-slate-200/80 bg-[#FAF8F0]/60 p-4 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
+                        {meal.meal_slot}
+                      </span>
+                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold capitalize ${statusPill}`}>
+                        {isCompleted
+                          ? 'Completed & Logged'
+                          : meal.is_modified && meal.status !== 'skipped'
+                          ? 'Modified'
+                          : meal.status}
+                      </span>
+                    </div>
+
+                    <h4 className="mt-2 text-sm font-extrabold text-[#1E293B]">{meal.dish_name}</h4>
+
+                    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-[#475569]">
+                      <span className="text-[#166534]">{formatNutrientAmount(meal.nutritional_totals?.calories, 'kcal')}</span>
+                      <span>P: {formatNutrientAmount(meal.nutritional_totals?.protein, 'g')}</span>
+                      <span>C: {formatNutrientAmount(meal.nutritional_totals?.carbohydrates, 'g')}</span>
+                      <span>F: {formatNutrientAmount(meal.nutritional_totals?.fat, 'g')}</span>
+                      <span>Fiber: {formatNutrientAmount(meal.nutritional_totals?.fiber, 'g')}</span>
+                      <span>Iron: {formatNutrientAmount(meal.micronutrient_totals?.iron?.amount, 'mg')}</span>
+                    </div>
+
+                    <p className="mt-2 text-[11px] text-[#64748B]">
+                      {(meal.ingredients || []).map((i) => `${i.name} (${i.grams}${i.unit || 'g'})`).join(' • ')}
+                    </p>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenChangeOccurrence(meal)}
+                        disabled={isBusy}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white hover:bg-[#DCFCE7] border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-[#166534] cursor-pointer disabled:opacity-50"
+                      >
+                        <ArrowLeftRight className="h-3 w-3" />
+                        <span>Change with Suggestions</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditOccurrence(meal)}
+                        disabled={isBusy}
+                        className="inline-flex items-center gap-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 px-2.5 py-1.5 text-[11px] font-bold text-[#334155] cursor-pointer disabled:opacity-50"
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        <span>Edit Manually</span>
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmConsumeOccurrence(meal)}
+                        disabled={isBusy || isCompleted}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:cursor-default ${
+                          isCompleted
+                            ? 'bg-[#DCFCE7] text-[#166534] border border-[#166534]/20'
+                            : 'bg-[#166534] hover:bg-[#14532D] text-white'
+                        }`}
+                      >
+                        {isBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <CheckCircle2 className="h-3 w-3" />}
+                        <span>{isCompleted ? 'Logged' : 'Mark as Eaten'}</span>
+                      </button>
+
+                      {!isSkipped && (
+                        <button
+                          type="button"
+                          onClick={() => handleSkipOccurrence(meal)}
+                          disabled={isBusy}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <SkipForward className="h-3 w-3" />
+                          <span>Skip</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================== */}
+      {/* SECTION 2: ACTUAL FOOD CONSUMPTION (LOGGED ENTRIES & TOTALS)       */}
+      {/* ================================================================== */}
+      <div className="flex items-center justify-between pt-1">
+        <div>
+          <h3 className="text-base font-extrabold text-[#202B25] font-display">
+            Actual Food Consumption ({selectedDate})
+          </h3>
+          <p className="text-xs text-[#617268]">
+            Includes confirmed meal-plan logs and ordinary foods added manually or via food search.
+          </p>
+        </div>
+      </div>
 
       {/* Daily Macronutrient Totals */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
@@ -1909,6 +2312,29 @@ export default function FoodDiary() {
           </div>
         )}
       </Modal>
+
+      {/* Reused Meal Plan Customization Modals (with Date-Only vs Future Repetitions Scope) */}
+      <ChangeMealModal
+        isOpen={changeOccModalOpen}
+        onClose={() => setChangeOccModalOpen(false)}
+        targetMeal={changeOccTarget}
+        isLoading={changeOccLoading}
+        isSaving={changeOccSaving}
+        payload={changeOccPayload}
+        showScopeSelector={true}
+        onConfirm={handleConfirmChangeOccurrence}
+      />
+
+      <EditIngredientsModal
+        isOpen={editOccModalOpen}
+        onClose={() => setEditOccModalOpen(false)}
+        targetMeal={editOccTarget}
+        isLoading={editOccLoading}
+        isSaving={editOccSaving}
+        compatibleIngredients={editCompatibleIngredients}
+        showScopeSelector={true}
+        onSave={handleSaveEditOccurrence}
+      />
     </div>
   );
 }

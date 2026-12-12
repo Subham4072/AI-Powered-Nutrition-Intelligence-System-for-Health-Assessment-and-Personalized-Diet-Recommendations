@@ -30,6 +30,9 @@ import {
   ResponsiveContainer,
   LineChart,
   Line,
+  BarChart,
+  Bar,
+  Legend,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -101,11 +104,16 @@ export default function Dashboard() {
   const location = useLocation();
 
   const todayIso = getLocalDateIso();
+  const userTimezone = useMemo(
+    () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+    []
+  );
   const cachedSummary = getCachedDashboard(todayIso);
 
   const [selectedDate, setSelectedDate] = useState(todayIso);
   const [trendDays, setTrendDays] = useState(7);
   const [trendMetric, setTrendMetric] = useState('calories');
+  const [syncChartMode, setSyncChartMode] = useState('macros');
 
   const [summary, setSummary] = useState(cachedSummary);
   const [overview, setOverview] = useState(null);
@@ -121,7 +129,7 @@ export default function Dashboard() {
     try {
       const [sumRes, ovRes] = await Promise.allSettled([
         selectedDate === todayIso ? fetchDashboardSummary(todayIso) : dashboardAPI.getSummary(selectedDate),
-        dashboardAPI.getOverview(selectedDate, trendDays),
+        dashboardAPI.getOverview(selectedDate, trendDays, userTimezone),
       ]);
 
       if (sumRes.status === 'fulfilled') {
@@ -136,7 +144,7 @@ export default function Dashboard() {
       setIsLoading(false);
       setIsOverviewLoading(false);
     }
-  }, [selectedDate, trendDays, todayIso, fetchDashboardSummary]);
+  }, [selectedDate, trendDays, todayIso, userTimezone, fetchDashboardSummary]);
 
   useEffect(() => {
     loadDashboardData();
@@ -317,6 +325,28 @@ export default function Dashboard() {
   const mealPlanOverview = overview?.meal_plan_overview;
   const progressOverview = overview?.progress_overview;
   const progressSummary = progressOverview?.summary;
+  const syncOverview = overview?.sync_overview;
+  const syncComparison = syncOverview?.comparison;
+
+  const syncBarData = useMemo(() => {
+    const items = syncComparison?.comparison || [];
+    const wantedKeys =
+      syncChartMode === 'micros'
+        ? ['iron', 'calcium', 'vitamin_d', 'vitamin_b12']
+        : ['protein', 'carbohydrates', 'fat', 'fiber'];
+    return wantedKeys
+      .map((k) => items.find((item) => item.key === k))
+      .filter(Boolean)
+      .map((item) => ({
+        name: `${item.label} (${item.unit})`,
+        Planned: item.planned != null ? Number(item.planned) : 0,
+        Actual:
+          syncComparison?.has_actual_entries && item.actual != null
+            ? Number(item.actual)
+            : null,
+        hasActual: Boolean(syncComparison?.has_actual_entries && item.actual != null),
+      }));
+  }, [syncComparison, syncChartMode]);
 
   const activeMetricMeta =
     TREND_METRIC_OPTIONS.find((m) => m.key === trendMetric) || TREND_METRIC_OPTIONS[0];
@@ -403,6 +433,207 @@ export default function Dashboard() {
           ))}
         </div>
       </section>
+
+      {/* A2. Synced 7-Day Meal Plan vs. Actual Food Consumption */}
+      {syncOverview && !syncOverview.schema_ready ? (
+        <section className="rounded-3xl bg-amber-50 border border-amber-200 p-5 text-xs text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="font-bold text-amber-950">Meal Plan Sync Schema Not Yet Applied</p>
+            <p className="mt-0.5 text-amber-800">
+              Execute <code className="font-mono">Backend/ml_engine/meal_plan_sync_additive.sql</code> in Supabase SQL Editor to enable Planned vs. Actual synchronized tracking.
+            </p>
+          </div>
+          <Link
+            to="/diet-plan"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-900 text-white px-3.5 py-2 font-semibold shrink-0"
+          >
+            <span>Open Diet Plan</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </section>
+      ) : syncComparison ? (
+        <section className="card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <div className="inline-flex items-center gap-2 rounded-full bg-[#DCFCE7] px-3 py-1 text-[11px] font-bold text-[#166534]">
+                <CalendarDays className="h-3.5 w-3.5" />
+                <span>
+                  {syncComparison.has_active_plan
+                    ? syncComparison.schedule_state === 'upcoming'
+                      ? `Synced Plan Scheduled (Starts ${syncComparison.active_plan?.activation_start_date})`
+                      : `Synced Plan Active • Day ${syncComparison.day_number ?? '-'} (Cycle ${syncComparison.cycle_number ?? 1})`
+                    : 'No Active Synced 7-Day Plan'}
+                </span>
+              </div>
+              <h3 className="mt-2 text-lg font-extrabold text-[#202B25] font-display">
+                Planned vs. Actual Daily Nutrition
+              </h3>
+              <p className="text-xs text-[#617268] mt-0.5">
+                Strict separation: Planned totals reflect your active 7-day plan schedule; Actual totals reflect only confirmed Food Diary consumption.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-xl bg-[#FAF8F0] p-1 border border-[#176B38]/10">
+                <button
+                  type="button"
+                  onClick={() => setSyncChartMode('macros')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    syncChartMode === 'macros'
+                      ? 'bg-[#166534] text-white shadow-xs'
+                      : 'text-[#617268] hover:text-[#202B25]'
+                  }`}
+                >
+                  Macros (g)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncChartMode('micros')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                    syncChartMode === 'micros'
+                      ? 'bg-[#166534] text-white shadow-xs'
+                      : 'text-[#617268] hover:text-[#202B25]'
+                  }`}
+                >
+                  Key Micronutrients
+                </button>
+              </div>
+              <Link
+                to="/food-diary"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white px-3.5 py-2 text-xs font-bold transition"
+              >
+                <span>Today&apos;s Diary Sync</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
+            <div className="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3.5">
+              {/* Planned vs Actual Calories + Macros Card */}
+              <div className="rounded-2xl bg-[#FAF8F0] border border-[#176B38]/12 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wide text-[#4D5E54]">
+                    Daily Energy ({selectedDate})
+                  </span>
+                  <span className="text-[11px] font-semibold text-[#166534]">
+                    {syncComparison.actual_entries_count || 0} food log(s)
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl bg-white border border-slate-200/70 p-3">
+                    <p className="text-[11px] font-semibold text-[#64748B]">Planned Calories</p>
+                    <p className="text-lg font-extrabold text-[#1E293B] mt-0.5 tabular-nums">
+                      {syncComparison.has_active_plan && syncComparison.schedule_state === 'active'
+                        ? `${Math.round(syncComparison.planned_nutrition?.calories ?? 0)} kcal`
+                        : syncComparison.schedule_state === 'upcoming'
+                        ? 'Upcoming'
+                        : 'No active plan'}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-white border border-[#10B981]/25 p-3">
+                    <p className="text-[11px] font-semibold text-[#64748B]">Actual Consumed</p>
+                    <p className="text-lg font-extrabold text-[#166534] mt-0.5 tabular-nums">
+                      {syncComparison.has_actual_entries
+                        ? `${Math.round(syncComparison.actual_nutrition?.calories ?? 0)} kcal`
+                        : 'No data recorded'}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Synced Meal Adherence Card */}
+              <div className="rounded-2xl bg-[#F8FAF7] border border-[#176B38]/12 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold uppercase tracking-wide text-[#4D5E54]">
+                    Synced Meal Completion
+                  </span>
+                  {syncComparison.adherence_summary ? (
+                    <span className="text-xs font-extrabold text-[#166534]">
+                      {syncComparison.adherence_summary.today_adherence_percentage ?? 0}% today
+                    </span>
+                  ) : null}
+                </div>
+                {syncComparison.has_active_plan && syncComparison.adherence_summary ? (
+                  <>
+                    <div className="grid grid-cols-3 gap-2 text-center">
+                      <div className="rounded-xl bg-white border border-slate-200/70 py-2 px-1">
+                        <p className="text-[10px] font-semibold text-[#64748B]">Completed</p>
+                        <p className="text-sm font-extrabold text-[#166534]">
+                          {syncComparison.adherence_summary.today_completed ?? 0}/
+                          {syncComparison.adherence_summary.today_total_meals ?? 5}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-slate-200/70 py-2 px-1">
+                        <p className="text-[10px] font-semibold text-[#64748B]">Skipped</p>
+                        <p className="text-sm font-extrabold text-amber-700">
+                          {syncComparison.adherence_summary.today_skipped ?? 0}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-white border border-slate-200/70 py-2 px-1">
+                        <p className="text-[10px] font-semibold text-[#64748B]">Cycle Adherence</p>
+                        <p className="text-sm font-extrabold text-[#1E293B]">
+                          {syncComparison.adherence_summary.adherence_percentage ?? 0}%
+                        </p>
+                      </div>
+                    </div>
+                    <ProgressBar
+                      value={syncComparison.adherence_summary.today_completed ?? 0}
+                      max={syncComparison.adherence_summary.today_total_meals ?? 5}
+                      color="forest"
+                      height="h-2"
+                    />
+                  </>
+                ) : (
+                  <p className="text-xs text-[#617268]">
+                    {syncComparison.schedule_state === 'upcoming'
+                      ? `Scheduled to start on ${syncComparison.active_plan?.activation_start_date}.`
+                      : 'Activate a 7-day meal plan on the Diet Plan page to track daily completion automatically.'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 rounded-2xl bg-[#FAF8F0] border border-[#176B38]/12 p-4 flex flex-col justify-between min-h-[230px]">
+              <div className="flex items-center justify-between mb-2">
+                <p className="text-xs font-bold text-[#202B25]">
+                  {syncChartMode === 'micros'
+                    ? 'Key Micronutrients: Planned vs. Actual'
+                    : 'Macronutrients (g): Planned vs. Actual'}
+                </p>
+                {!syncComparison.has_actual_entries && (
+                  <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-0.5">
+                    Actual: No data recorded
+                  </span>
+                )}
+              </div>
+              {syncBarData.length > 0 ? (
+                <div className="h-[195px] w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={syncBarData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} />
+                      <YAxis tick={{ fontSize: 11, fill: '#475569' }} />
+                      <Tooltip
+                        formatter={(value, name) =>
+                          value == null ? ['No data recorded', name] : [value, name]
+                        }
+                      />
+                      <Legend wrapperStyle={{ fontSize: '11px' }} />
+                      <Bar dataKey="Planned" fill="#94A3B8" radius={[6, 6, 0, 0]} />
+                      <Bar dataKey="Actual" fill="#166534" radius={[6, 6, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <div className="flex-1 flex items-center justify-center text-xs text-[#617268]">
+                  Activate a meal plan or log foods in your Food Diary to view nutrient comparison.
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       {/* B. 10-Nutrient Deficiency Risk Cards */}
       <section className="card-floating rounded-3xl p-6 sm:p-7 border border-[#176B38]/10 bg-white space-y-4">

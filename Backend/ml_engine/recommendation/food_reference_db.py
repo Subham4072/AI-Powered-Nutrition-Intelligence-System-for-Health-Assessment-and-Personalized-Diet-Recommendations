@@ -880,6 +880,7 @@ def is_food_compatible(
     """
     Strictly check whether `food` is safe & permitted under user dietary class,
     allergies, and restrictions. Allergies are HARD exclusions.
+    Supports both tagged reference catalog foods and untagged external USDA/OpenFoodFacts items.
     """
     diet_class = normalize_diet_class(dietary_preference)
     allowed_diets = set(food.get("diet_classes") or [])
@@ -890,26 +891,76 @@ def is_food_compatible(
     user_restrictions = normalize_allergy_tokens(restrictions)
     combined_exclusions = user_allergies | user_restrictions
 
-    # Build searchable tokens from food name, description & explicit ingredients (NOT category tags like "Nuts & Seeds")
+    # Build searchable tokens from food name, description, ingredients & explicit ingredients
     food_allergens = {str(a).lower().strip() for a in (food.get("allergens") or [])}
     searchable_parts = [
         str(food.get("name") or "").lower(),
         str(food.get("description") or "").lower(),
+        str(food.get("ingredients_text") or "").lower(),
         " ".join(str(x).lower() for x in (extra_text_ingredients or [])),
     ]
     raw_searchable = " ".join(searchable_parts)
     # Remove negative marketing modifiers ("dairy-free", "gluten-free") so they never trigger false allergen hits
     searchable_text = re.sub(
-        r"\b(dairy|milk|lactose|gluten|wheat|nut|peanut|soy|egg|fish)[-\s]+free\b",
+        r"\b(dairy|milk|lactose|gluten|wheat|nut|peanut|soy|egg|fish|meat)[-\s]+free\b",
         " ",
         raw_searchable,
     )
-    # Remove plant-based "soy milk"/"oat milk"/"coconut milk"/"almond milk" ONLY for cow-dairy matching
+    # Remove plant-based substitutes ("soy milk"/"almond milk"/"oat milk"/"vegan cheese"/"eggless")
     dairy_searchable_text = re.sub(
-        r"\b(soy|soya|almond|oat|coconut|rice)\s+milk\b",
+        r"\b(soy|soya|almond|oat|coconut|rice)\s+milk\b|\b(peanut|almond|cashew|cocoa|shea|nut)\s+butter\b|\bvegan\s+(cheese|butter|yogurt|curd|cream|milk)\b",
         " ",
         searchable_text,
     )
+
+    # When food is an external USDA / OpenFoodFacts item (no explicit diet_classes),
+    # enforce strict dietary preference exclusion rules from name, category & ingredients.
+    if not allowed_diets and diet_class != "non_vegetarian":
+        category_l = re.sub(
+            r"\bdairy\s+and\s+egg(\s+products)?\b",
+            " dairy_category ",
+            str(food.get("category") or "").lower(),
+        )
+        diet_scan_text = f"{searchable_text} {category_l}"
+        diet_scan_text = re.sub(
+            r"\b(plant[-\s]+based|vegan|vegetarian|mock|imitation|meatless|eggless)\s+[a-z]+\b",
+            " ",
+            diet_scan_text,
+        )
+        dairy_diet_scan = re.sub(
+            r"\b(soy|soya|almond|oat|coconut|rice)\s+milk\b|\b(peanut|almond|cashew|cocoa|shea|nut)\s+butter\b",
+            " ",
+            dairy_searchable_text + f" {category_l}",
+        )
+        meat_tokens = {
+            "chicken", "beef", "pork", "mutton", "lamb", "turkey", "duck", "bacon",
+            "ham", "sausage", "salami", "pepperoni", "meat", "poultry", "veal",
+            "venison", "goat", "keema", "gelatin", "lard",
+        }
+        fish_tokens = {
+            "fish", "salmon", "tuna", "rohu", "katla", "hilsa", "cod", "tilapia",
+            "mackerel", "sardine", "prawn", "prawns", "shrimp", "crab", "lobster",
+            "shellfish", "seafood", "anchovy", "anchovies",
+        }
+        egg_tokens = {"egg", "eggs", "omelette", "mayonnaise", "albumen"}
+        dairy_tokens = _ALLERGY_SYNONYMS["dairy"] | {"yoghurt", "lassi", "buttermilk", "khoya", "mawa", "chhena", "skimmed milk", "whole milk"}
+
+        if diet_class in ("vegan", "vegetarian", "eggetarian", "pescatarian"):
+            if "poultry" in food_allergens or any(re.search(rf"\b{re.escape(w)}\b", diet_scan_text) for w in meat_tokens):
+                return False, f"excluded_by_diet:{diet_class}"
+        if diet_class in ("vegan", "vegetarian", "eggetarian"):
+            if "fish" in food_allergens or any(re.search(rf"\b{re.escape(w)}\b", diet_scan_text) for w in fish_tokens):
+                return False, f"excluded_by_diet:{diet_class}"
+        if diet_class in ("vegan", "vegetarian"):
+            if "egg" in food_allergens or any(re.search(rf"\b{re.escape(w)}\b", searchable_text) for w in egg_tokens):
+                return False, f"excluded_by_diet:{diet_class}"
+        if diet_class == "vegan":
+            if (
+                "dairy" in food_allergens
+                or any(re.search(rf"\b{re.escape(w)}\b", dairy_diet_scan) for w in dairy_tokens)
+                or re.search(r"\bhoney\b", diet_scan_text)
+            ):
+                return False, f"excluded_by_diet:{diet_class}"
 
     _SPECIFIC_ALLERGEN_SYNONYMS: Dict[str, Set[str]] = {
         "almond": {"almond", "almonds"},

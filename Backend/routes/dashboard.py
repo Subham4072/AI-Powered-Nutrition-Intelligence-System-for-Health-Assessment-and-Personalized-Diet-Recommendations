@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from services.deficiency_service import DeficiencyService
 from services.food_recommendation_service import _extract_effective_deficiency_risks
 from services.health_service import HealthService
+from services.meal_plan_sync_service import MealPlanSyncService
 from services.meal_planner_service import MealPlannerService
 from services.nutrition_service import NutritionService
 from services.progress_tracking_service import ProgressTrackingService
@@ -110,6 +111,7 @@ def get_dashboard_summary(
 def get_dashboard_overview(
     date: Optional[str] = Query(None, description="Selected YYYY-MM-DD date (defaults to today UTC)"),
     days: int = Query(7, ge=1, le=90, description="Trend lookback window (7, 30, or 90 days)"),
+    tz_name: Optional[str] = Query(None, alias="timezone", description="Optional IANA timezone for active schedule"),
     current_user: AuthenticatedUser = Depends(get_current_user),
 ):
     """
@@ -292,6 +294,21 @@ def get_dashboard_overview(
     except Exception:
         progress_summary = None
 
+    # Planned vs Actual synchronized comparison (graceful pending-schema check)
+    sync_schema_ready = True
+    nutrition_comparison: Optional[Dict[str, Any]] = None
+    try:
+        nutrition_comparison = MealPlanSyncService.get_nutrition_comparison(
+            current_user, date_str=target_date, tz_name=tz_name
+        )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            sync_schema_ready = False
+        else:
+            raise
+    except Exception:
+        nutrition_comparison = None
+
     return standard_response(
         status="success",
         message="Comprehensive dashboard overview retrieved successfully",
@@ -332,6 +349,26 @@ def get_dashboard_overview(
                 "schema_ready": progress_schema_ready,
                 "summary": progress_summary,
             },
+            "sync_overview": {
+                "schema_ready": sync_schema_ready,
+                "comparison": nutrition_comparison,
+            },
         },
+    )
+
+
+@router.get("/nutrition-comparison", summary="Get Planned vs Actual Daily Nutritional Intake")
+def get_dashboard_nutrition_comparison(
+    date: Optional[str] = Query(None, description="Selected YYYY-MM-DD date"),
+    tz_name: Optional[str] = Query(None, alias="timezone", description="Optional IANA timezone"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlanSyncService.get_nutrition_comparison(
+        current_user, date_str=date, tz_name=tz_name
+    )
+    return standard_response(
+        status="success",
+        message="Planned vs. actual nutritional comparison retrieved successfully",
+        data=data,
     )
 

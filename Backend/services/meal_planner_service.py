@@ -22,6 +22,7 @@ from datetime import date as date_cls, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 
+from data.food_composition_db import get_curated_food_by_id
 from ml_engine.config import EXPERIMENTAL_DISCLAIMER
 from ml_engine.recommendation.food_reference_db import (
     NUTRIENT_METADATA,
@@ -33,12 +34,13 @@ from ml_engine.recommendation.food_reference_db import (
 )
 from services.deficiency_service import DeficiencyService
 from services.food_recommendation_service import _extract_effective_deficiency_risks
+from services.food_search_service import FoodSearchService
 from services.health_service import HealthService
 from services.recipe_service import RecipeService
 from services.supabase_service import get_authed_supabase_client
 from services.weeks5_6_db_utils import raise_weeks5_6_db_error
 from utils.auth_deps import AuthenticatedUser
-from utils.nutrition_calc import TRACKED_MICRONUTRIENTS
+from utils.nutrition_calc import TRACKED_MICRONUTRIENTS, compute_scale_factor
 
 logger = logging.getLogger("vitanex.meal_planner")
 
@@ -596,6 +598,191 @@ def _compute_template_nutrition(
     }
 
 
+async def resolve_and_compute_meal_ingredients(
+    raw_ingredients: List[Dict[str, Any]],
+    dietary_pref: Optional[str],
+    allergies: List[str],
+    restrictions: List[str],
+    food_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    Resolve ingredient records from the verified IFCT/curated catalog OR live USDA/OpenFoodFacts
+    APIs (`FoodSearchService.get_food_details`), enforce authoritative dietary/allergy validation,
+    scale macros & micronutrients without fabricating missing values, and return computed totals.
+    """
+    catalog_map = food_by_id if food_by_id is not None else {f["food_id"]: f for f in build_unified_food_catalog()}
+    ext_cache: Dict[str, Dict[str, Any]] = {}
+
+    macro_keys = ["calories", "protein", "carbohydrates", "fat", "fiber", "sugar", "saturated_fat"]
+    macro_sums: Dict[str, float] = {k: 0.0 for k in macro_keys}
+    macro_avail: Dict[str, int] = {k: 0 for k in macro_keys}
+    micro_sums: Dict[str, float] = {k: 0.0 for k, _, _ in TRACKED_MICRONUTRIENTS}
+    micro_avail: Dict[str, int] = {k: 0 for k, _, _ in TRACKED_MICRONUTRIENTS}
+
+    ingredient_rows: List[Dict[str, Any]] = []
+    total_ingredients = len(raw_ingredients)
+
+    for entry in raw_ingredients:
+        fid = str(entry.get("food_id") or "").strip()
+        if not fid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Every ingredient must include a valid food_id.",
+            )
+
+        food_obj = catalog_map.get(fid) or get_curated_food_by_id(fid) or ext_cache.get(fid)
+        if not food_obj:
+            if ":" in fid and fid.split(":", 1)[0].lower() in ("usda", "off", "openfoodfacts"):
+                try:
+                    food_obj = await FoodSearchService.get_food_details(fid)
+                    ext_cache[fid] = food_obj
+                except HTTPException as exc:
+                    if exc.status_code == status.HTTP_404_NOT_FOUND:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"Ingredient '{fid}' was not found in the verified nutrition databases.",
+                        )
+                    raise
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Ingredient '{fid}' is not present in the verified nutrition catalog.",
+                )
+
+        ok, reason = is_food_compatible(
+            food_obj,
+            dietary_preference=dietary_pref,
+            allergies=allergies,
+            restrictions=restrictions,
+        )
+        if not ok:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Ingredient '{food_obj.get('name', fid)}' conflicts with your dietary or allergy rules ({reason}).",
+            )
+
+        raw_qty = entry.get("quantity") if entry.get("quantity") is not None else entry.get("grams")
+        unit = str(entry.get("unit") or food_obj.get("base_unit") or "g").strip().lower()
+        if raw_qty is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Quantity for '{food_obj.get('name', fid)}' is required.",
+            )
+        try:
+            qty_val = float(raw_qty)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid numeric quantity for '{food_obj.get('name', fid)}'.",
+            )
+        if qty_val <= 0 or qty_val > 2000:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Ingredient quantity for '{food_obj.get('name', fid)}' must be between 0 and 2000.",
+            )
+
+        try:
+            factor = compute_scale_factor(
+                consumed_quantity=qty_val,
+                consumed_unit=unit,
+                base_quantity=float(food_obj.get("base_quantity") or 100.0),
+                base_unit=str(food_obj.get("base_unit") or "g"),
+                serving_size=food_obj.get("serving_size"),
+                serving_unit=food_obj.get("serving_unit"),
+                piece_weight=food_obj.get("piece_weight"),
+                piece_unit=food_obj.get("piece_unit"),
+                density_g_per_ml=food_obj.get("density_g_per_ml"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+        cal_v = float(food_obj["calories"]) * factor if food_obj.get("calories") is not None else None
+        pro_v = float(food_obj["protein"]) * factor if food_obj.get("protein") is not None else None
+
+        f_micros = food_obj.get("micronutrients") or {}
+        compact_micro_ref = {}
+        for m_key, m_label, m_unit in TRACKED_MICRONUTRIENTS:
+            m_obj = f_micros.get(m_key)
+            val = m_obj.get("amount") if isinstance(m_obj, dict) else m_obj
+            is_ok = (m_obj.get("available", True) if isinstance(m_obj, dict) else True) and val is not None
+            if is_ok:
+                micro_sums[m_key] += float(val) * factor
+                micro_avail[m_key] += 1
+                compact_micro_ref[m_key] = {"label": m_label, "amount": float(val), "unit": m_unit, "available": True}
+            else:
+                compact_micro_ref[m_key] = {"label": m_label, "amount": None, "unit": m_unit, "available": False}
+
+        for mk in macro_keys:
+            raw_m = food_obj.get(mk)
+            if raw_m is not None:
+                macro_sums[mk] += float(raw_m) * factor
+                macro_avail[mk] += 1
+
+        clean_qty = round(qty_val, 2)
+        ingredient_rows.append(
+            {
+                "food_id": food_obj["food_id"],
+                "name": food_obj["name"],
+                "grams": clean_qty,
+                "quantity": clean_qty,
+                "unit": unit,
+                "source": food_obj.get("source"),
+                "source_label": food_obj.get("source_label"),
+                "calories": round(cal_v, 1) if cal_v is not None else None,
+                "protein": round(pro_v, 1) if pro_v is not None else None,
+                "nutrition_ref": {
+                    "food_id": food_obj["food_id"],
+                    "name": food_obj["name"],
+                    "source": food_obj.get("source"),
+                    "source_label": food_obj.get("source_label"),
+                    "base_quantity": food_obj.get("base_quantity") or 100.0,
+                    "base_unit": food_obj.get("base_unit") or "g",
+                    "serving_size": food_obj.get("serving_size"),
+                    "serving_unit": food_obj.get("serving_unit"),
+                    "piece_weight": food_obj.get("piece_weight"),
+                    "piece_unit": food_obj.get("piece_unit"),
+                    "density_g_per_ml": food_obj.get("density_g_per_ml"),
+                    "supported_units": food_obj.get("supported_units") or [food_obj.get("base_unit") or "g"],
+                    "calories": food_obj.get("calories"),
+                    "protein": food_obj.get("protein"),
+                    "carbohydrates": food_obj.get("carbohydrates"),
+                    "fat": food_obj.get("fat"),
+                    "fiber": food_obj.get("fiber"),
+                    "sugar": food_obj.get("sugar"),
+                    "saturated_fat": food_obj.get("saturated_fat"),
+                    "micronutrients": compact_micro_ref,
+                },
+            }
+        )
+
+    macros_out: Dict[str, Any] = {
+        mk: (round(macro_sums[mk], 1) if macro_avail[mk] > 0 else None)
+        for mk in macro_keys
+    }
+    macros_out["_availability"] = {
+        mk: ("complete" if macro_avail[mk] == total_ingredients else ("partial" if macro_avail[mk] > 0 else "unavailable"))
+        for mk in macro_keys
+    }
+
+    micros_out: Dict[str, Any] = {}
+    for m_key, m_label, m_unit in TRACKED_MICRONUTRIENTS:
+        cnt = micro_avail[m_key]
+        status_str = "complete" if cnt == total_ingredients else ("partial" if cnt > 0 else "unavailable")
+        micros_out[m_key] = {
+            "label": m_label,
+            "unit": m_unit,
+            "amount": round(micro_sums[m_key], 2) if cnt > 0 else None,
+            "available": cnt > 0,
+            "status": status_str,
+        }
+
+    return {
+        "ingredients": ingredient_rows,
+        "nutritional_totals": macros_out,
+        "micronutrient_totals": micros_out,
+    }
+
+
 def _aggregate_day_nutrition(day_items: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Sum verified nutrition across the 5 meal slots of a day cleanly without double counting."""
     macro_keys = ["calories", "protein", "carbohydrates", "fat", "fiber", "sugar", "saturated_fat"]
@@ -789,6 +976,11 @@ def _structure_plan_response(plan_row: Dict[str, Any], item_rows: List[Dict[str,
         "start_date": plan_row.get("start_date"),
         "end_date": plan_row.get("end_date"),
         "status": plan_row.get("status"),
+        "is_active": bool(plan_row.get("is_active", False)),
+        "activation_start_date": plan_row.get("activation_start_date"),
+        "activated_at": plan_row.get("activated_at"),
+        "deactivated_at": plan_row.get("deactivated_at"),
+        "user_timezone": plan_row.get("user_timezone") or "UTC",
         "profile_snapshot": plan_row.get("profile_snapshot") or {},
         "daily_targets": plan_row.get("daily_targets") or {},
         "target_nutrients": plan_row.get("target_nutrients") or [],
@@ -1082,7 +1274,7 @@ class MealPlannerService:
             "plan_title": plan_title,
             "start_date": start_dt.isoformat(),
             "end_date": end_dt.isoformat(),
-            "status": "active",
+            "status": "draft",
             "profile_snapshot": profile_snapshot,
             "daily_targets": daily_targets,
             "target_nutrients": target_nutrients,
@@ -1434,16 +1626,16 @@ class MealPlannerService:
             raise
 
     @staticmethod
-    def update_meal_ingredients(
+    async def update_meal_ingredients(
         plan_id: str,
         meal_item_id: str,
         payload: Dict[str, Any],
         user: AuthenticatedUser,
     ) -> Dict[str, Any]:
         """
-        Customize ingredients & gram quantities of ONE scheduled meal (`PATCH`), enforcing
-        allergy/diet constraints, recalculating verified macros & micronutrients, preserving
-        all other meals in the 7-day plan, and updating daily/plan summaries.
+        Customize ingredients & quantities of ONE scheduled meal (`PATCH`), resolving verified
+        IFCT/USDA/OpenFoodFacts items, enforcing authoritative allergy/diet constraints,
+        recalculating verified macros & micronutrients, preserving all other meals, and updating summaries.
         """
         plan = MealPlannerService.get_plan_by_id(plan_id, user)
         target_item = _find_target_meal_item(plan, meal_item_id=meal_item_id)
@@ -1456,40 +1648,11 @@ class MealPlannerService:
             )
 
         dietary_pref, allergies, restrictions = _resolve_plan_constraints(plan, user)
-        food_by_id = {f["food_id"]: f for f in build_unified_food_catalog()}
-
-        validated_specs: List[Dict[str, Any]] = []
-        for entry in raw_ingredients:
-            fid = str(entry.get("food_id") or "").strip()
-            grams = entry.get("grams")
-            if not fid or fid not in food_by_id:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Ingredient '{fid}' is not present in the verified nutrition catalog.",
-                )
-            if grams is None or float(grams) <= 0 or float(grams) > 2000:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Ingredient quantity for '{fid}' must be between 0 and 2000 g.",
-                )
-            food_obj = food_by_id[fid]
-            ok, reason = is_food_compatible(
-                food_obj,
-                dietary_preference=dietary_pref,
-                allergies=allergies,
-                restrictions=restrictions,
-            )
-            if not ok:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Ingredient '{food_obj['name']}' conflicts with your dietary or allergy rules ({reason}).",
-                )
-            validated_specs.append({"food_id": fid, "grams": round(float(grams), 1)})
-
-        calc = _compute_template_nutrition(
-            {"ingredients": validated_specs},
-            food_by_id=food_by_id,
-            portion_scale=1.0,
+        calc = await resolve_and_compute_meal_ingredients(
+            raw_ingredients=raw_ingredients,
+            dietary_pref=dietary_pref,
+            allergies=allergies,
+            restrictions=restrictions,
         )
 
         custom_name = (payload.get("dish_name") or "").strip() or target_item["dish_name"]

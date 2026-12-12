@@ -122,6 +122,8 @@ def _format_entry(row: Dict[str, Any]) -> Dict[str, Any]:
         "consumed_at": str(row.get("consumed_at") or "")[:10],
         "consumption_date": str(row.get("consumed_at") or "")[:10],
         "consumed_timestamp": row.get("consumed_timestamp") or row.get("created_at"),
+        "planned_occurrence_id": row.get("planned_occurrence_id"),
+        "source_meal_plan_id": row.get("source_meal_plan_id"),
         "created_at": row.get("created_at"),
         "updated_at": row.get("updated_at") or row.get("created_at"),
     }
@@ -144,6 +146,8 @@ def _is_missing_extended_column_error(err_msg: str) -> bool:
             "consumed_timestamp",
             "updated_at",
             "unit",
+            "planned_occurrence_id",
+            "source_meal_plan_id",
         )
     )
 
@@ -436,6 +440,10 @@ class NutritionService:
             "consumed_timestamp": now_iso,
             "updated_at": now_iso,
         }
+        if entry_data.get("planned_occurrence_id"):
+            payload["planned_occurrence_id"] = entry_data["planned_occurrence_id"]
+        if entry_data.get("source_meal_plan_id"):
+            payload["source_meal_plan_id"] = entry_data["source_meal_plan_id"]
 
         try:
             res = supabase.from_("food_diary").insert([payload]).execute()
@@ -675,6 +683,33 @@ class NutritionService:
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail="Food diary entry not found or access denied.",
                 )
+            # If this food entry was linked to a scheduled meal occurrence, revert occurrence cleanly
+            try:
+                occ_res = (
+                    supabase.from_("meal_plan_occurrences")
+                    .select("id, is_modified")
+                    .eq("food_diary_entry_id", entry_id)
+                    .eq("user_id", user.id)
+                    .execute()
+                )
+                for occ in occ_res.data or []:
+                    reverted_status = "modified" if occ.get("is_modified") else "planned"
+                    (
+                        supabase.from_("meal_plan_occurrences")
+                        .update(
+                            {
+                                "status": reverted_status,
+                                "food_diary_entry_id": None,
+                                "completed_at": None,
+                                "updated_at": datetime.now(timezone.utc).isoformat(),
+                            }
+                        )
+                        .eq("id", occ["id"])
+                        .eq("user_id", user.id)
+                        .execute()
+                    )
+            except Exception as sync_exc:
+                logger.debug(f"[FoodDiary] Non-fatal occurrence unlink check for {entry_id}: {sync_exc}")
             return True
         except HTTPException:
             raise

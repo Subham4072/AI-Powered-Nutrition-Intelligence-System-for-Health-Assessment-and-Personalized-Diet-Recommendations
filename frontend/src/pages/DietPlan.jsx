@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import {
   CalendarDays,
@@ -22,92 +21,33 @@ import {
   Sparkles,
   SlidersHorizontal,
   ArrowLeftRight,
-  Plus,
-  Trash2,
+  CalendarCheck2,
+  PowerOff,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { mealPlansAPI, recipesAPI } from '../services/api';
 import { useToast } from '../components/Toast';
+import { getLocalDateIso } from '../utils/dateUtils';
+import ModalPortal from '../components/ModalPortal';
+import {
+  ChangeMealModal,
+  EditIngredientsModal,
+  formatNutrientAmount,
+} from '../components/MealCustomizationModals';
 
-function formatNutrientAmount(val, unit = '') {
-  if (val === null || val === undefined) return 'Unavailable';
-  return `${val}${unit ? ` ${unit}` : ''}`;
-}
-
-function formatDelta(val, unit = '') {
-  if (val === null || val === undefined) return '—';
-  const sign = val > 0 ? '+' : '';
-  return `${sign}${val}${unit ? ` ${unit}` : ''}`;
-}
-
-/**
- * Renders modals into `document.body` to escape DashboardLayout's `z-10` stacking context,
- * keeping overlays centered above the fixed sidebar with proper Escape, backdrop, and scroll-lock behavior.
- */
-function ModalPortal({ isOpen, onClose, maxWidthPx = 1000, ariaLabel = 'Dialog', children }) {
-  useEffect(() => {
-    if (!isOpen) return undefined;
-
-    const scrollY = window.scrollY;
-    const prevHtmlOverflow = document.documentElement.style.overflow;
-    const prevBodyOverflow = document.body.style.overflow;
-    const prevBodyPaddingRight = document.body.style.paddingRight;
-    const scrollbarWidth = window.innerWidth - document.documentElement.clientWidth;
-
-    document.documentElement.style.overflow = 'hidden';
-    document.body.style.overflow = 'hidden';
-    if (scrollbarWidth > 0) {
-      document.body.style.paddingRight = `${scrollbarWidth}px`;
-    }
-
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown);
-      document.documentElement.style.overflow = prevHtmlOverflow;
-      document.body.style.overflow = prevBodyOverflow;
-      document.body.style.paddingRight = prevBodyPaddingRight;
-      window.scrollTo(0, scrollY);
-    };
-  }, [isOpen, onClose]);
-
-  if (!isOpen || typeof document === 'undefined') return null;
-
-  return createPortal(
-    <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-3 sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-label={ariaLabel}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          width: `min(${maxWidthPx}px, calc(100vw - 24px))`,
-          maxHeight: 'calc(100dvh - 32px)',
-        }}
-        className="bg-white rounded-3xl border border-slate-200 shadow-2xl flex flex-col overflow-hidden"
-      >
-        {children}
-      </div>
-    </div>,
-    document.body
-  );
+function getBrowserTimezone() {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
 }
 
 export default function DietPlan() {
   const { profile } = useAuth();
   const { showToast } = useToast();
+  const todayIso = getLocalDateIso();
+  const userTimezone = useMemo(() => getBrowserTimezone(), []);
 
   const [isLoading, setIsLoading] = useState(true);
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
@@ -115,8 +55,15 @@ export default function DietPlan() {
   const [isRegeneratingDay, setIsRegeneratingDay] = useState(false);
 
   const [mealPlan, setMealPlan] = useState(null);
+  const [activePlan, setActivePlan] = useState(null);
   const [selectedDay, setSelectedDay] = useState(1);
   const [schemaWarning, setSchemaWarning] = useState(null);
+
+  // Activation confirmation modal
+  const [activateModalOpen, setActivateModalOpen] = useState(false);
+  const [activationDateInput, setActivationDateInput] = useState(todayIso);
+  const [isActivating, setIsActivating] = useState(false);
+  const [isDeactivating, setIsDeactivating] = useState(false);
 
   // Recipe Modal & Search state
   const [activeRecipe, setActiveRecipe] = useState(null);
@@ -131,25 +78,24 @@ export default function DietPlan() {
   const [changeSaving, setChangeSaving] = useState(false);
   const [changeTargetMeal, setChangeTargetMeal] = useState(null);
   const [changePayload, setChangePayload] = useState(null);
-  const [selectedAltTemplateId, setSelectedAltTemplateId] = useState(null);
 
   // Edit Ingredients Modal state
   const [editModalOpen, setEditModalOpen] = useState(false);
   const [editLoading, setEditLoading] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
   const [editTargetMeal, setEditTargetMeal] = useState(null);
-  const [editDishName, setEditDishName] = useState('');
-  const [editIngredients, setEditIngredients] = useState([]);
   const [compatibleIngredients, setCompatibleIngredients] = useState([]);
-  const [newIngFoodId, setNewIngFoodId] = useState('');
-  const [newIngGrams, setNewIngGrams] = useState('50');
 
   const loadLatestPlan = useCallback(async () => {
     setIsLoading(true);
     setSchemaWarning(null);
-    try {
-      const res = await mealPlansAPI.getLatest();
-      const loaded = res?.data || null;
+    const [latestRes, activeRes] = await Promise.allSettled([
+      mealPlansAPI.getLatest(),
+      mealPlansAPI.getActive(todayIso, userTimezone),
+    ]);
+
+    if (latestRes.status === 'fulfilled') {
+      const loaded = latestRes.value?.data || null;
       setMealPlan(loaded);
       if (loaded?.id) {
         try {
@@ -158,18 +104,21 @@ export default function DietPlan() {
             setSelectedDay(savedDay);
           }
         } catch {
-          // ignore sessionStorage unavailable
+          // ignore
         }
       }
-    } catch (err) {
-      if (err?.status === 503) {
-        setSchemaWarning(err.message);
-      }
-      setMealPlan(null);
-    } finally {
-      setIsLoading(false);
+    } else if (latestRes.reason?.status === 503) {
+      setSchemaWarning(latestRes.reason.message);
     }
-  }, []);
+
+    if (activeRes.status === 'fulfilled') {
+      setActivePlan(activeRes.value?.data || null);
+    } else if (activeRes.reason?.status === 503) {
+      setSchemaWarning((prev) => prev || activeRes.reason.message);
+    }
+
+    setIsLoading(false);
+  }, [todayIso, userTimezone]);
 
   useEffect(() => {
     loadLatestPlan();
@@ -181,7 +130,7 @@ export default function DietPlan() {
       try {
         sessionStorage.setItem(`vitanex:dietplan:day:${mealPlan.id}`, String(dayNum));
       } catch {
-        // ignore sessionStorage unavailable
+        // ignore
       }
     }
   };
@@ -198,18 +147,16 @@ export default function DietPlan() {
         try {
           sessionStorage.setItem(`vitanex:dietplan:day:${created.id}`, '1');
         } catch {
-          // ignore sessionStorage unavailable
+          // ignore
         }
       }
       showToast({
         title: '7-Day Meal Plan Ready',
-        message: 'Generated 35 balanced meals aligned with your dietary preferences and allergies.',
+        message: 'Generated 35 balanced meals. Click "Apply This Plan to My Food Diary – 7 Days" when ready to activate.',
         type: 'success',
       });
     } catch (err) {
-      if (err?.status === 503) {
-        setSchemaWarning(err.message);
-      }
+      if (err?.status === 503) setSchemaWarning(err.message);
       showToast({
         title: 'Meal Planner Error',
         message: err?.message || 'Unable to generate 7-day meal plan.',
@@ -220,20 +167,91 @@ export default function DietPlan() {
     }
   };
 
+  const handleOpenActivateDialog = () => {
+    if (!mealPlan?.id) return;
+    if (activePlan?.id === mealPlan.id || mealPlan.is_active) {
+      showToast({
+        title: 'Already Active',
+        message: 'This meal plan is already active in your Food Diary.',
+        type: 'info',
+      });
+      return;
+    }
+    setActivationDateInput(todayIso);
+    setActivateModalOpen(true);
+  };
+
+  const handleConfirmActivatePlan = async () => {
+    if (!mealPlan?.id) return;
+    setIsActivating(true);
+    try {
+      const willReplace = Boolean(activePlan && activePlan.id !== mealPlan.id);
+      const res = await mealPlansAPI.activate(mealPlan.id, {
+        activation_start_date: activationDateInput || todayIso,
+        timezone: userTimezone,
+        replace_existing: willReplace,
+      });
+      const actData = res?.data || {};
+      if (actData.plan) {
+        setActivePlan(actData.plan);
+        setMealPlan(actData.plan);
+      } else {
+        await loadLatestPlan();
+      }
+      setActivateModalOpen(false);
+      showToast({
+        title: actData.already_active ? 'Already Active' : 'Plan Activated for Food Diary',
+        message:
+          actData.message ||
+          'All 35 meals are now synchronized with your Food Diary on a 7-day recurring cycle.',
+        type: actData.already_active ? 'info' : 'success',
+      });
+    } catch (err) {
+      if (err?.status === 503) setSchemaWarning(err.message);
+      showToast({
+        title: 'Activation Failed',
+        message:
+          (typeof err?.detail === 'object' ? err.detail?.message : err?.message) ||
+          'Could not activate meal plan.',
+        type: 'error',
+      });
+    } finally {
+      setIsActivating(false);
+    }
+  };
+
+  const handleDeactivatePlan = async () => {
+    if (!mealPlan?.id) return;
+    setIsDeactivating(true);
+    try {
+      const res = await mealPlansAPI.deactivate(mealPlan.id);
+      setActivePlan(null);
+      if (res?.data) setMealPlan(res.data);
+      showToast({
+        title: 'Plan Deactivated',
+        message: 'Recurring schedule paused cleanly. Your historical Food Diary entries remain preserved.',
+        type: 'info',
+      });
+    } catch (err) {
+      showToast({
+        title: 'Deactivation Error',
+        message: err?.message || 'Unable to deactivate meal plan.',
+        type: 'error',
+      });
+    } finally {
+      setIsDeactivating(false);
+    }
+  };
+
   const handleOpenChangeMealModal = async (mealItem) => {
     if (!mealPlan?.id) return;
     setChangeTargetMeal(mealItem);
     setChangePayload(null);
-    setSelectedAltTemplateId(null);
     setChangeModalOpen(true);
     setChangeLoading(true);
     try {
       const res = await mealPlansAPI.getAlternatives(mealPlan.id, mealItem.id);
-      const data = res?.data || null;
-      setChangePayload(data);
-      if (data?.alternatives?.length) {
-        setSelectedAltTemplateId(data.alternatives[0].template_id);
-      }
+      setChangePayload(res?.data || null);
     } catch (err) {
       showToast({
         title: 'Could Not Load Alternatives',
@@ -246,13 +264,13 @@ export default function DietPlan() {
     }
   };
 
-  const handleConfirmMealReplacement = async () => {
-    if (!mealPlan?.id || !changeTargetMeal?.id || !selectedAltTemplateId) return;
+  const handleConfirmMealReplacement = async (replacementTemplateId) => {
+    if (!mealPlan?.id || !changeTargetMeal?.id || !replacementTemplateId) return;
     setChangeSaving(true);
     try {
       const res = await mealPlansAPI.replaceMeal(mealPlan.id, {
         meal_item_id: changeTargetMeal.id,
-        replacement_template_id: selectedAltTemplateId,
+        replacement_template_id: replacementTemplateId,
       });
       setMealPlan(res?.data || mealPlan);
       setChangeModalOpen(false);
@@ -275,27 +293,12 @@ export default function DietPlan() {
   const handleOpenEditIngredientsModal = async (mealItem) => {
     if (!mealPlan?.id) return;
     setEditTargetMeal(mealItem);
-    setEditDishName(mealItem.dish_name || '');
-    setEditIngredients(
-      (mealItem.ingredients || []).map((ing) => ({
-        food_id: ing.food_id,
-        name: ing.name,
-        grams: String(ing.grams ?? 100),
-      }))
-    );
     setCompatibleIngredients([]);
-    setNewIngFoodId('');
-    setNewIngGrams('50');
     setEditModalOpen(true);
     setEditLoading(true);
     try {
       const res = await mealPlansAPI.getAlternatives(mealPlan.id, mealItem.id);
-      const compat = res?.data?.compatible_ingredients || [];
-      setCompatibleIngredients(compat);
-      if (compat.length) {
-        setNewIngFoodId(compat[0].food_id);
-        setNewIngGrams(String(compat[0].default_grams || 50));
-      }
+      setCompatibleIngredients(res?.data?.compatible_ingredients || []);
     } catch (err) {
       showToast({
         title: 'Could Not Load Safe Ingredients',
@@ -308,69 +311,13 @@ export default function DietPlan() {
     }
   };
 
-  const handleIngredientGramsChange = (idx, value) => {
-    setEditIngredients((prev) =>
-      prev.map((row, i) => (i === idx ? { ...row, grams: value } : row))
-    );
-  };
-
-  const handleRemoveIngredient = (idx) => {
-    if (editIngredients.length <= 1) {
-      showToast({
-        title: 'At Least One Ingredient Required',
-        message: 'Keep at least one ingredient in the meal or use Change Meal instead.',
-        type: 'info',
-      });
-      return;
-    }
-    setEditIngredients((prev) => prev.filter((_, i) => i !== idx));
-  };
-
-  const handleAddIngredient = () => {
-    if (!newIngFoodId) return;
-    const refFood = compatibleIngredients.find((f) => f.food_id === newIngFoodId);
-    if (!refFood) return;
-    const gNum = Number(newIngGrams);
-    if (!Number.isFinite(gNum) || gNum <= 0 || gNum > 2000) {
-      showToast({
-        title: 'Invalid Quantity',
-        message: 'Enter a valid quantity between 1 and 2000 grams.',
-        type: 'error',
-      });
-      return;
-    }
-    setEditIngredients((prev) => {
-      const existingIdx = prev.findIndex((x) => x.food_id === newIngFoodId);
-      if (existingIdx >= 0) {
-        return prev.map((x, idx) =>
-          idx === existingIdx ? { ...x, grams: String(Number(x.grams || 0) + gNum) } : x
-        );
-      }
-      return [...prev, { food_id: refFood.food_id, name: refFood.name, grams: String(gNum) }];
-    });
-  };
-
-  const handleSaveEditedIngredients = async () => {
+  const handleSaveEditedIngredients = async ({ dish_name, ingredients }) => {
     if (!mealPlan?.id || !editTargetMeal?.id) return;
-    const cleaned = [];
-    for (const item of editIngredients) {
-      const g = Number(item.grams);
-      if (!Number.isFinite(g) || g <= 0 || g > 2000) {
-        showToast({
-          title: 'Invalid Ingredient Quantity',
-          message: `Quantity for ${item.name} must be between 1 and 2000 g.`,
-          type: 'error',
-        });
-        return;
-      }
-      cleaned.push({ food_id: item.food_id, grams: g });
-    }
-
     setEditSaving(true);
     try {
       const res = await mealPlansAPI.updateMealIngredients(mealPlan.id, editTargetMeal.id, {
-        dish_name: editDishName.trim() || editTargetMeal.dish_name,
-        ingredients: cleaned,
+        dish_name,
+        ingredients,
         preserve_completion_status: true,
       });
       if (res?.data?.meal_plan) {
@@ -388,6 +335,7 @@ export default function DietPlan() {
         message: err?.message || 'Unable to update meal ingredients.',
         type: 'error',
       });
+      throw err;
     } finally {
       setEditSaving(false);
     }
@@ -462,7 +410,7 @@ export default function DietPlan() {
         setActiveRecipe(res.data);
       }
     } catch {
-      // Keep local recipe_data snapshot already embedded on the meal item
+      // Keep local snapshot
     } finally {
       setRecipeLoading(false);
     }
@@ -485,56 +433,6 @@ export default function DietPlan() {
     }
   };
 
-  const selectedAlternative = useMemo(() => {
-    if (!changePayload?.alternatives?.length) return null;
-    return (
-      changePayload.alternatives.find((a) => a.template_id === selectedAltTemplateId) ||
-      changePayload.alternatives[0]
-    );
-  }, [changePayload, selectedAltTemplateId]);
-
-  // Live verified nutrition preview inside Edit Ingredients modal without inventing unavailable nutrients
-  const liveEditedNutrition = useMemo(() => {
-    if (!editModalOpen || !editIngredients.length) return null;
-    const byId = Object.fromEntries(compatibleIngredients.map((c) => [c.food_id, c]));
-    const keys = [
-      { key: 'calories', label: 'Calories', unit: 'kcal', kind: 'macro' },
-      { key: 'protein', label: 'Protein', unit: 'g', kind: 'macro' },
-      { key: 'carbohydrates', label: 'Carbs', unit: 'g', kind: 'macro' },
-      { key: 'fat', label: 'Fat', unit: 'g', kind: 'macro' },
-      { key: 'fiber', label: 'Fiber', unit: 'g', kind: 'macro' },
-      { key: 'iron', label: 'Iron', unit: 'mg', kind: 'micro' },
-      { key: 'calcium', label: 'Calcium', unit: 'mg', kind: 'micro' },
-      { key: 'vitamin_d', label: 'Vitamin D', unit: 'mcg', kind: 'micro' },
-      { key: 'vitamin_b12', label: 'Vitamin B12', unit: 'mcg', kind: 'micro' },
-    ];
-    const totals = {};
-    for (const spec of keys) {
-      let sum = 0;
-      let count = 0;
-      for (const ing of editIngredients) {
-        const ref = byId[ing.food_id];
-        const g = Number(ing.grams);
-        if (!ref || !Number.isFinite(g) || g <= 0) continue;
-        const factor = g / 100.0;
-        const val =
-          spec.kind === 'macro'
-            ? ref[`${spec.key}_per_100g`]
-            : ref.micronutrients_per_100g?.[spec.key];
-        if (val !== null && val !== undefined) {
-          sum += Number(val) * factor;
-          count += 1;
-        }
-      }
-      totals[spec.key] = {
-        label: spec.label,
-        unit: spec.unit,
-        value: count > 0 ? Number(sum.toFixed(spec.kind === 'macro' ? 1 : 2)) : null,
-      };
-    }
-    return totals;
-  }, [editModalOpen, editIngredients, compatibleIngredients]);
-
   const activeDayObj = useMemo(() => {
     if (!mealPlan?.days?.length) return null;
     return (
@@ -542,6 +440,11 @@ export default function DietPlan() {
       mealPlan.days[0]
     );
   }, [mealPlan, selectedDay]);
+
+  const isCurrentPlanActive = Boolean(
+    mealPlan?.id && (mealPlan.is_active || activePlan?.id === mealPlan.id)
+  );
+  const hasDifferentActivePlan = Boolean(activePlan?.id && mealPlan?.id && activePlan.id !== mealPlan.id);
 
   const dietaryPrefDisplay =
     mealPlan?.profile_snapshot?.dietary_preference ||
@@ -572,12 +475,18 @@ export default function DietPlan() {
                   <ShieldCheck className="h-3 w-3" />
                   Allergy &amp; Diet Enforced
                 </span>
+                {isCurrentPlanActive && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#166534] px-2.5 py-0.5 text-[11px] font-bold text-white">
+                    <CalendarCheck2 className="h-3 w-3" />
+                    Active in Food Diary
+                  </span>
+                )}
               </div>
               <p className="mt-1 text-xs sm:text-sm text-[#64748B] max-w-2xl leading-relaxed">
                 Generated using your saved nutritional analysis, dietary preference (
                 <strong className="text-[#1E293B]">{dietaryPrefDisplay}</strong>), and allergies (
-                <strong className="text-[#1E293B]">{allergiesDisplay}</strong>). Customize any
-                individual meal or ingredient without altering the rest of your week.
+                <strong className="text-[#1E293B]">{allergiesDisplay}</strong>). Activate a plan
+                to synchronize all 35 meals automatically into your Food Diary.
               </p>
             </div>
           </div>
@@ -607,11 +516,95 @@ export default function DietPlan() {
           </div>
         </div>
 
+        {/* Active Schedule Info Bar OR Apply Action Bar */}
+        {mealPlan && (
+          <div className="mt-5 pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            {isCurrentPlanActive ? (
+              <div className="text-xs text-[#1E293B] flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>
+                  <strong className="text-[#166534]">Activation Date:</strong>{' '}
+                  {activePlan?.activation_start_date || mealPlan.activation_start_date} ({userTimezone})
+                </span>
+                {activePlan?.schedule_context?.schedule_state === 'active' ? (
+                  <span>
+                    <strong className="text-[#166534]">Current Schedule:</strong> Cycle{' '}
+                    {activePlan.schedule_context.cycle_number} • Day{' '}
+                    {activePlan.schedule_context.active_day_number} • Next: Day{' '}
+                    {activePlan.schedule_context.next_scheduled_day_number} (
+                    {activePlan.schedule_context.next_scheduled_date})
+                  </span>
+                ) : activePlan?.schedule_context?.schedule_state === 'upcoming' ? (
+                  <span>
+                    <strong className="text-[#166534]">Starts in:</strong>{' '}
+                    {activePlan.schedule_context.days_until_start} day(s) on{' '}
+                    {activePlan.schedule_context.activation_start_date}
+                  </span>
+                ) : null}
+              </div>
+            ) : (
+              <div className="text-xs text-[#64748B]">
+                {hasDifferentActivePlan ? (
+                  <span>
+                    Currently active plan in Food Diary:{' '}
+                    <strong className="text-[#1E293B]">{activePlan.plan_title}</strong> (started{' '}
+                    {activePlan.activation_start_date}).
+                  </span>
+                ) : (
+                  <span>
+                    Activate this 7-day plan with one click to automatically schedule all 5 daily
+                    meals in your Food Diary (repeats weekly until replaced).
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isCurrentPlanActive ? (
+                <>
+                  <Link
+                    to="/food-diary"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#DCFCE7] hover:bg-[#BBF7D0] text-[#166534] px-3.5 py-2 text-xs font-bold transition-colors"
+                  >
+                    <span>Open Food Diary</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleDeactivatePlan}
+                    disabled={isDeactivating}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 px-3 py-2 text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {isDeactivating ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <PowerOff className="h-3.5 w-3.5" />
+                    )}
+                    <span>Deactivate</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleOpenActivateDialog}
+                  className="inline-flex items-center gap-2 rounded-xl bg-[#166534] hover:bg-[#14532D] text-white px-4 py-2 text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  <CalendarCheck2 className="h-4 w-4" />
+                  <span>
+                    {hasDifferentActivePlan
+                      ? 'Replace Active Plan & Apply – 7 Days'
+                      : 'Apply This Plan to My Food Diary – 7 Days'}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {schemaWarning && (
           <div className="mt-4 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 flex items-start gap-3 text-xs text-amber-900">
             <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
             <div>
-              <p className="font-bold">Supabase Weeks 5–6 Schema Migration Pending</p>
+              <p className="font-bold">Supabase Migration Pending</p>
               <p className="mt-0.5 text-amber-800">{schemaWarning}</p>
             </div>
           </div>
@@ -646,13 +639,9 @@ export default function DietPlan() {
               {mealPlan && (
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="rounded-2xl bg-[#DCFCE7]/80 border border-[#166534]/15 px-3.5 py-1.5 text-xs font-bold text-[#166534]">
-                    Adherence: {mealPlan.adherence?.adherence_percentage ?? 0}% (
+                    Template Checklist: {mealPlan.adherence?.adherence_percentage ?? 0}% (
                     {mealPlan.adherence?.completed_meals ?? 0}/
-                    {mealPlan.adherence?.total_scheduled_meals ?? 35} completed
-                    {mealPlan.adherence?.skipped_meals
-                      ? ` • ${mealPlan.adherence.skipped_meals} skipped`
-                      : ''}
-                    )
+                    {mealPlan.adherence?.total_scheduled_meals ?? 35})
                   </div>
                   {activeDayObj && (
                     <button
@@ -1045,390 +1034,108 @@ export default function DietPlan() {
         </>
       )}
 
-      {/* MODAL 1: CHANGE MEAL WITH NUTRITIONAL COMPARISON */}
+      {/* CONFIRMATION MODAL: ACTIVATE / REPLACE 7-DAY PLAN */}
       <ModalPortal
-        isOpen={Boolean(changeModalOpen && changeTargetMeal)}
+        isOpen={activateModalOpen && Boolean(mealPlan)}
+        onClose={() => setActivateModalOpen(false)}
+        maxWidthPx={560}
+        ariaLabel="Activate 7-Day Meal Plan Confirmation"
+      >
+        <div className="shrink-0 flex items-start justify-between gap-3 p-5 border-b border-slate-100">
+          <div>
+            <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
+              7-Day Meal Plan Activation
+            </span>
+            <h3 className="mt-2 text-lg font-extrabold text-[#1E293B] font-display">
+              {hasDifferentActivePlan
+                ? 'Replace Active Meal Plan & Activate?'
+                : 'Apply This Plan to My Food Diary – 7 Days'}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActivateModalOpen(false)}
+            className="rounded-xl p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 overflow-y-auto">
+          {hasDifferentActivePlan && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-900">
+              <p className="font-bold">Replacing Active Schedule</p>
+              <p className="mt-0.5">
+                Your previous active plan (<strong>{activePlan.plan_title}</strong>) will stop
+                scheduling future meals after <strong>{activationDateInput}</strong>. Historical Food
+                Diary logs and progress snapshots remain untouched.
+              </p>
+            </div>
+          )}
+
+          <ul className="space-y-2 text-xs text-[#334155] bg-[#F8FAF7] rounded-2xl p-4 border border-slate-200/80">
+            <li>• This 7-day plan will become your active recurring Food Diary schedule.</li>
+            <li>• All 35 meals across 7 days will automatically appear in Food Diary by date.</li>
+            <li>• Planned meals are NOT counted as consumed until you confirm eating them.</li>
+            <li>• The 7-day cycle automatically repeats every week until replaced.</li>
+          </ul>
+
+          <div>
+            <label className="block text-[11px] font-bold uppercase tracking-wider text-[#64748B] mb-1">
+              Activation Start Date ({userTimezone})
+            </label>
+            <input
+              type="date"
+              value={activationDateInput}
+              onChange={(e) => setActivationDateInput(e.target.value || todayIso)}
+              className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3.5 py-2 text-xs font-bold text-[#1E293B]"
+            />
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setActivateModalOpen(false)}
+              className="rounded-xl bg-white border border-slate-200 px-4 py-2 text-xs font-bold text-[#475569] hover:bg-slate-50 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmActivatePlan}
+              disabled={isActivating}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] disabled:opacity-60 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+            >
+              {isActivating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Confirm &amp; Activate</span>
+            </button>
+          </div>
+        </div>
+      </ModalPortal>
+
+      {/* SHARED MODAL 1: CHANGE MEAL */}
+      <ChangeMealModal
+        isOpen={changeModalOpen}
         onClose={() => setChangeModalOpen(false)}
-        maxWidthPx={1000}
-        ariaLabel="Change Meal Modal"
-      >
-        {changeTargetMeal && (
-          <>
-            <div className="shrink-0 flex items-start justify-between gap-3 p-4 sm:p-6 border-b border-slate-100 bg-white">
-              <div className="min-w-0">
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
-                  Day {changeTargetMeal.day_number} • {changeTargetMeal.meal_slot}
-                </span>
-                <h3 className="mt-2 text-base sm:text-lg font-extrabold text-[#1E293B] font-display break-words">
-                  Change Meal: {changeTargetMeal.dish_name}
-                </h3>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Choose a verified {changeTargetMeal.meal_slot.toLowerCase()} alternative tailored
-                  to your dietary preferences and allergies. Only this meal will change.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setChangeModalOpen(false)}
-                className="shrink-0 rounded-xl p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                aria-label="Close change meal modal"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+        targetMeal={changeTargetMeal}
+        isLoading={changeLoading}
+        isSaving={changeSaving}
+        payload={changePayload}
+        showScopeSelector={false}
+        onConfirm={(tid) => handleConfirmMealReplacement(tid)}
+      />
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6">
-              {changeLoading ? (
-                <div className="py-12 text-center">
-                  <Loader2 className="h-6 w-6 animate-spin text-[#166534] mx-auto mb-2" />
-                  <p className="text-xs text-[#64748B]">
-                    Loading compatible {changeTargetMeal.meal_slot.toLowerCase()} options and
-                    calculating nutritional differences...
-                  </p>
-                </div>
-              ) : !changePayload?.alternatives?.length ? (
-                <div className="rounded-2xl bg-[#F8FAF7] border border-dashed border-slate-300 p-6 text-center text-xs text-[#64748B]">
-                  No alternative preset templates match all your current dietary/allergy exclusions
-                  for {changeTargetMeal.meal_slot}. You can customize this meal directly using{' '}
-                  <strong>Edit Ingredients</strong>.
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                  {/* Left: Independent Scrollable Alternative Meals List */}
-                  <div className="lg:col-span-6 space-y-3 lg:max-h-[56dvh] lg:overflow-y-auto lg:pr-1.5">
-                    {changePayload.alternatives.map((alt) => {
-                      const isSelected = alt.template_id === selectedAlternative?.template_id;
-                      return (
-                        <div
-                          key={alt.template_id}
-                          className={`rounded-2xl border p-4 transition-all ${
-                            isSelected
-                              ? 'border-[#166534] bg-[#DCFCE7]/35 shadow-xs'
-                              : 'border-slate-200 bg-[#F8FAF7] hover:border-[#10B981]/60'
-                          }`}
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <h4 className="text-xs sm:text-sm font-extrabold text-[#1E293B] break-words">
-                                {alt.dish_name}
-                              </h4>
-                              <p className="mt-0.5 text-[11px] text-[#475569] leading-relaxed">
-                                {alt.explanation}
-                              </p>
-                            </div>
-                            {alt.prep_time_minutes && (
-                              <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-white border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-[#64748B]">
-                                <Clock className="h-3 w-3 text-[#166534]" />
-                                {alt.prep_time_minutes}m
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="mt-2.5 flex flex-wrap gap-x-2.5 gap-y-1 text-[11px] font-semibold text-[#166534]">
-                            <span>
-                              {formatNutrientAmount(alt.nutritional_totals?.calories, 'kcal')}
-                            </span>
-                            <span>•</span>
-                            <span>
-                              {formatNutrientAmount(alt.nutritional_totals?.protein, 'g pro')}
-                            </span>
-                            <span>•</span>
-                            <span>
-                              Carbs: {formatNutrientAmount(alt.nutritional_totals?.carbohydrates, 'g')}
-                            </span>
-                            <span>•</span>
-                            <span>
-                              Iron:{' '}
-                              {formatNutrientAmount(
-                                alt.micronutrient_totals?.iron?.amount,
-                                'mg'
-                              )}
-                            </span>
-                          </div>
-
-                          <p className="mt-2 text-[11px] text-[#64748B] leading-relaxed break-words">
-                            Ingredients:{' '}
-                            {(alt.ingredients || []).map((i) => `${i.name} (${i.grams}g)`).join(', ')}
-                          </p>
-
-                          <button
-                            type="button"
-                            onClick={() => setSelectedAltTemplateId(alt.template_id)}
-                            className={`mt-3 w-full rounded-xl px-3 py-2 text-xs font-bold cursor-pointer transition-colors ${
-                              isSelected
-                                ? 'bg-[#166534] text-white'
-                                : 'bg-white border border-slate-200 text-[#166534] hover:bg-[#DCFCE7]'
-                            }`}
-                          >
-                            {isSelected ? 'Selected for Preview' : 'Select Meal'}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Right: Nutritional Comparison Preview + Confirmation Controls */}
-                  {selectedAlternative && (
-                    <div className="lg:col-span-6 rounded-2xl bg-[#F8FAF7] border border-[#166534]/15 p-4 flex flex-col justify-between gap-4">
-                      <div className="min-w-0">
-                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#166534]">
-                          Nutritional Comparison Preview
-                        </h4>
-                        <p className="text-[11px] text-[#64748B] mt-0.5 break-words">
-                          Original vs. <strong>{selectedAlternative.dish_name}</strong>
-                        </p>
-
-                        <div className="mt-3 overflow-x-auto">
-                          <table className="w-full text-xs">
-                            <thead>
-                              <tr className="border-b border-slate-200 text-[11px] text-[#64748B]">
-                                <th className="py-1.5 text-left font-bold">Nutrient</th>
-                                <th className="py-1.5 text-right font-bold">Original</th>
-                                <th className="py-1.5 text-right font-bold text-[#166534]">
-                                  Alternative
-                                </th>
-                                <th className="py-1.5 text-right font-bold">Diff</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(selectedAlternative.comparison || []).slice(0, 9).map((row) => (
-                                <tr key={row.key} className="border-b border-slate-200/50">
-                                  <td className="py-1.5 font-semibold text-[#1E293B] pr-2">
-                                    {row.label}
-                                  </td>
-                                  <td className="py-1.5 text-right text-[#64748B] whitespace-nowrap">
-                                    {formatNutrientAmount(row.original, row.unit)}
-                                  </td>
-                                  <td className="py-1.5 text-right font-bold text-[#166534] whitespace-nowrap">
-                                    {formatNutrientAmount(row.alternative, row.unit)}
-                                  </td>
-                                  <td
-                                    className={`py-1.5 text-right font-bold whitespace-nowrap pl-2 ${
-                                      row.delta > 0
-                                        ? 'text-[#10B981]'
-                                        : row.delta < 0
-                                        ? 'text-amber-700'
-                                        : 'text-slate-400'
-                                    }`}
-                                  >
-                                    {formatDelta(row.delta, row.unit)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-200">
-                        <button
-                          type="button"
-                          onClick={() => setChangeModalOpen(false)}
-                          className="rounded-xl bg-white border border-slate-200 px-4 py-2 text-xs font-bold text-[#475569] hover:bg-slate-50 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleConfirmMealReplacement}
-                          disabled={changeSaving}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] disabled:opacity-60 text-white px-4 py-2 text-xs font-bold cursor-pointer"
-                        >
-                          {changeSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                          <span>Confirm Replacement</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          </>
-        )}
-      </ModalPortal>
-
-      {/* MODAL 2: EDIT INGREDIENTS WITH REAL-TIME VERIFIED NUTRITION PREVIEW */}
-      <ModalPortal
-        isOpen={Boolean(editModalOpen && editTargetMeal)}
+      {/* SHARED MODAL 2: EDIT INGREDIENTS */}
+      <EditIngredientsModal
+        isOpen={editModalOpen}
         onClose={() => setEditModalOpen(false)}
-        maxWidthPx={820}
-        ariaLabel="Edit Ingredients Modal"
-      >
-        {editTargetMeal && (
-          <>
-            <div className="shrink-0 flex items-start justify-between gap-3 p-4 sm:p-6 border-b border-slate-100 bg-white">
-              <div className="min-w-0">
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-[11px] font-bold text-[#166534]">
-                  Day {editTargetMeal.day_number} • {editTargetMeal.meal_slot}
-                </span>
-                <h3 className="mt-2 text-base sm:text-lg font-extrabold text-[#1E293B] font-display">
-                  Customize Ingredients
-                </h3>
-                <p className="text-xs text-[#64748B] mt-0.5">
-                  Adjust quantities, remove items, or add allergy-compatible ingredients. Nutrition
-                  updates dynamically from verified IFCT/USDA records.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditModalOpen(false)}
-                className="shrink-0 rounded-xl p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                aria-label="Close edit ingredients modal"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-5">
-              {editLoading ? (
-                <div className="py-10 text-center">
-                  <Loader2 className="h-6 w-6 animate-spin text-[#166534] mx-auto mb-2" />
-                  <p className="text-xs text-[#64748B]">Loading safe ingredient reference catalog...</p>
-                </div>
-              ) : (
-                <>
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase tracking-wider text-[#64748B] mb-1">
-                      Meal Title
-                    </label>
-                    <input
-                      type="text"
-                      value={editDishName}
-                      onChange={(e) => setEditDishName(e.target.value)}
-                      maxLength={160}
-                      className="w-full rounded-xl border border-slate-200 bg-[#F8FAF7] px-3.5 py-2 text-xs font-semibold text-[#1E293B] focus:outline-none focus:ring-2 focus:ring-[#10B981]/30"
-                    />
-                  </div>
-
-                  {/* Current Ingredients Editor */}
-                  <div className="space-y-2">
-                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#64748B]">
-                      Current Ingredients
-                    </h4>
-                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-                      {editIngredients.map((ing, idx) => (
-                        <div
-                          key={`${ing.food_id}-${idx}`}
-                          className="rounded-xl bg-[#F8FAF7] border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-3"
-                        >
-                          <span className="text-xs font-bold text-[#1E293B] flex-1 truncate">
-                            {ing.name}
-                          </span>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <input
-                              type="number"
-                              min="1"
-                              max="2000"
-                              step="1"
-                              value={ing.grams}
-                              onChange={(e) => handleIngredientGramsChange(idx, e.target.value)}
-                              className="w-20 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-right text-[#1E293B]"
-                              aria-label={`Quantity in grams for ${ing.name}`}
-                            />
-                            <span className="text-xs font-medium text-[#64748B]">g</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveIngredient(idx)}
-                              className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                              aria-label={`Remove ${ing.name}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Add Compatible Ingredient */}
-                  <div className="rounded-2xl bg-[#F8FAF7] border border-[#166534]/15 p-3.5 space-y-2">
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#166534]">
-                      Add Diet &amp; Allergy-Safe Ingredient
-                    </p>
-                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                      <select
-                        value={newIngFoodId}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setNewIngFoodId(val);
-                          const match = compatibleIngredients.find((c) => c.food_id === val);
-                          if (match?.default_grams) setNewIngGrams(String(match.default_grams));
-                        }}
-                        className="flex-1 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-[#1E293B]"
-                        aria-label="Select safe ingredient to add"
-                      >
-                        {compatibleIngredients.map((food) => (
-                          <option key={food.food_id} value={food.food_id}>
-                            {food.name} ({food.calories_per_100g ?? '—'} kcal/100g)
-                          </option>
-                        ))}
-                      </select>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <input
-                          type="number"
-                          min="1"
-                          max="2000"
-                          value={newIngGrams}
-                          onChange={(e) => setNewIngGrams(e.target.value)}
-                          className="w-20 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-right text-[#1E293B]"
-                          aria-label="Grams to add"
-                        />
-                        <span className="text-xs text-[#64748B]">g</span>
-                        <button
-                          type="button"
-                          onClick={handleAddIngredient}
-                          className="inline-flex items-center gap-1 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          <span>Add</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Live Recalculated Meal Summary Preview */}
-                  {liveEditedNutrition && (
-                    <div className="rounded-2xl bg-[#DCFCE7]/40 border border-[#166534]/20 p-4">
-                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#166534] mb-2">
-                        Recalculated Meal Nutrition Preview
-                      </p>
-                      <div className="grid grid-cols-3 sm:grid-cols-5 gap-3">
-                        {Object.values(liveEditedNutrition).map((item) => (
-                          <div key={item.label}>
-                            <p className="text-[10px] font-bold text-[#64748B]">{item.label}</p>
-                            <p className="text-xs font-extrabold text-[#1E293B]">
-                              {formatNutrientAmount(item.value, item.unit)}
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
-                    <button
-                      type="button"
-                      onClick={() => setEditModalOpen(false)}
-                      className="rounded-xl bg-white border border-slate-200 px-4 py-2 text-xs font-bold text-[#475569] hover:bg-slate-50 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSaveEditedIngredients}
-                      disabled={editSaving}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#166534] hover:bg-[#14532D] disabled:opacity-60 text-white px-4 py-2 text-xs font-bold cursor-pointer"
-                    >
-                      {editSaving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      <span>Save Meal Changes</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          </>
-        )}
-      </ModalPortal>
+        targetMeal={editTargetMeal}
+        isLoading={editLoading}
+        isSaving={editSaving}
+        compatibleIngredients={compatibleIngredients}
+        showScopeSelector={false}
+        onSave={handleSaveEditedIngredients}
+      />
 
       {/* MODAL 3: RECIPE DETAILS */}
       <ModalPortal

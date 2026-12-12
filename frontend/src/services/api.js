@@ -290,10 +290,16 @@ export const healthProfileAPI = {
 
 export const dashboardAPI = {
   getSummary: (dateStr) => api.get('/api/dashboard/summary', dateStr ? { date: dateStr } : null),
-  getOverview: (dateStr, days = 7) =>
+  getOverview: (dateStr, days = 7, timezone = undefined) =>
     api.get('/api/dashboard/overview', {
       ...(dateStr ? { date: dateStr } : {}),
       days,
+      ...(timezone ? { timezone } : {}),
+    }),
+  getNutritionComparison: (dateStr, timezone = undefined) =>
+    api.get('/api/dashboard/nutrition-comparison', {
+      ...(dateStr ? { date: dateStr } : {}),
+      ...(timezone ? { timezone } : {}),
     }),
 };
 
@@ -305,8 +311,17 @@ export const symptomAssessmentAPI = {
 };
 
 export const foodsAPI = {
-  search: (q, source = 'all', limit = 10, signal = undefined) =>
-    api.get('/api/foods/search', { q, source, limit }, signal ? { signal } : {}),
+  search: (q, source = 'all', limit = 10, signalOrOptions = undefined) => {
+    const opts =
+      signalOrOptions && typeof AbortSignal !== 'undefined' && signalOrOptions instanceof AbortSignal
+        ? { signal: signalOrOptions }
+        : signalOrOptions || {};
+    const params = { q, source, limit };
+    if (opts.respectProfile) {
+      params.respect_profile = true;
+    }
+    return api.get('/api/foods/search', params, opts.signal ? { signal: opts.signal } : {});
+  },
   getDetails: (foodId) => api.get(`/api/foods/${encodeURIComponent(foodId)}`),
 };
 
@@ -316,6 +331,27 @@ export const foodDiaryAPI = {
   addEntry: (entryData) => api.post('/api/food-diary', entryData),
   updateEntry: (id, entryData) => api.put(`/api/food-diary/${id}`, entryData),
   deleteEntry: (id) => api.delete(`/api/food-diary/${id}`),
+  getPlannedMeals: (dateStr, timezone = undefined) =>
+    api.get('/api/food-diary/planned-meals', {
+      ...(dateStr ? { date: dateStr } : {}),
+      ...(timezone ? { timezone } : {}),
+    }),
+  consumePlannedMeal: (occurrenceId, payload = {}) =>
+    api.post(
+      `/api/food-diary/planned-meals/${encodeURIComponent(occurrenceId)}/consume`,
+      payload
+    ),
+  skipPlannedMeal: (occurrenceId) =>
+    api.post(`/api/food-diary/planned-meals/${encodeURIComponent(occurrenceId)}/skip`),
+  getPlannedMealAlternatives: (occurrenceId) =>
+    api.get(
+      `/api/food-diary/planned-meals/${encodeURIComponent(occurrenceId)}/alternatives`
+    ),
+  modifyPlannedMeal: (occurrenceId, payload) =>
+    api.patch(
+      `/api/food-diary/planned-meals/${encodeURIComponent(occurrenceId)}`,
+      payload
+    ),
 };
 
 export const bloodReportsAPI = {
@@ -343,6 +379,15 @@ export const recommendationsAPI = {
 export const mealPlansAPI = {
   generate: (payload = {}) => api.post('/api/meal-plans/generate', payload),
   getLatest: () => api.get('/api/meal-plans/latest'),
+  getActive: (dateStr = undefined, timezone = undefined) =>
+    api.get('/api/meal-plans/active', {
+      ...(dateStr ? { date: dateStr } : {}),
+      ...(timezone ? { timezone } : {}),
+    }),
+  activate: (planId, payload = {}) =>
+    api.post(`/api/meal-plans/${encodeURIComponent(planId)}/activate`, payload),
+  deactivate: (planId) =>
+    api.post(`/api/meal-plans/${encodeURIComponent(planId)}/deactivate`),
   listHistory: () => api.get('/api/meal-plans/history'),
   getById: (planId) => api.get(`/api/meal-plans/${encodeURIComponent(planId)}`),
   getAlternatives: (planId, mealItemId) =>

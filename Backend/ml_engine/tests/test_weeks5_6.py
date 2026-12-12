@@ -11,6 +11,7 @@ Comprehensive Automated Verification Suite for Vitanex AI Weeks 5-6:
 import sys
 import unittest
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -40,10 +41,11 @@ USER_B = AuthenticatedUser(
 
 
 class FakeQuery:
-    def __init__(self, table_name, db_store, missing_tables=None):
+    def __init__(self, table_name, db_store, missing_tables=None, missing_columns=None):
         self.table_name = table_name
         self.db_store = db_store
         self.missing_tables = missing_tables or set()
+        self.missing_columns = missing_columns or {}
         self.op = "select"
         self.payload = None
         self.filters = []
@@ -104,6 +106,18 @@ class FakeQuery:
             raise RuntimeError(
                 f"{{'code': 'PGRST205', 'message': \"Could not find the table 'public.{self.table_name}' in the schema cache\"}}"
             )
+        missing_cols = self.missing_columns.get(self.table_name) or set()
+        for _, col, _ in self.filters:
+            if col in missing_cols:
+                raise RuntimeError(
+                    f"{{'code': 'PGRST204', 'message': \"Could not find the '{col}' column of '{self.table_name}' in the schema cache\"}}"
+                )
+        if self.op in ("insert", "update") and isinstance(self.payload, dict):
+            for col in missing_cols:
+                if col in self.payload:
+                    raise RuntimeError(
+                        f"{{'code': 'PGRST204', 'message': \"Could not find the '{col}' column of '{self.table_name}' in the schema cache\"}}"
+                    )
 
         rows = self.db_store.setdefault(self.table_name, [])
 
@@ -112,8 +126,9 @@ class FakeQuery:
                 self.data = data
 
         if self.op == "insert":
+            payload_items = [self.payload] if isinstance(self.payload, dict) else list(self.payload or [])
             inserted = []
-            for raw in self.payload:
+            for raw in payload_items:
                 item = dict(raw)
                 item.setdefault("id", str(uuid.uuid4()))
                 rows.append(item)
@@ -148,12 +163,18 @@ class FakeQuery:
 
 
 class FakeSupabaseClient:
-    def __init__(self, db_store, missing_tables=None):
+    def __init__(self, db_store, missing_tables=None, missing_columns=None):
         self.db_store = db_store
         self.missing_tables = missing_tables or set()
+        self.missing_columns = missing_columns or {}
 
     def from_(self, table_name):
-        return FakeQuery(table_name, self.db_store, self.missing_tables)
+        return FakeQuery(
+            table_name,
+            self.db_store,
+            missing_tables=self.missing_tables,
+            missing_columns=self.missing_columns,
+        )
 
 
 def _seed_store():
@@ -301,12 +322,15 @@ def _seed_store():
         "food_recommendations": [],
         "meal_plans": [],
         "meal_plan_items": [],
+        "meal_plan_occurrences": [],
         "progress_snapshots": [],
     }
 
 
-def _client_for(user, db_store, missing_tables=None):
-    fake_client = FakeSupabaseClient(db_store, missing_tables=missing_tables)
+def _client_for(user, db_store, missing_tables=None, missing_columns=None):
+    fake_client = FakeSupabaseClient(
+        db_store, missing_tables=missing_tables, missing_columns=missing_columns
+    )
 
     def _override_auth():
         return user
@@ -322,6 +346,7 @@ def _client_for(user, db_store, missing_tables=None):
         patch("services.food_recommendation_service.get_authed_supabase_client", return_value=fake_client),
         patch("services.meal_planner_service.get_authed_supabase_client", return_value=fake_client),
         patch("services.progress_tracking_service.get_authed_supabase_client", return_value=fake_client),
+        patch("services.meal_plan_sync_service.get_authed_supabase_client", return_value=fake_client),
     ]
     return TestClient(app), patches
 
@@ -469,7 +494,7 @@ class TestWeeks5And6(unittest.TestCase):
     def test_04_dashboard_overview_ranges_and_unlogged_null_preservation(self):
         store = _seed_store()
         client, patches = _client_for(USER_A, store)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8], patches[9]:
             for window in (7, 30, 90):
                 res = client.get("/api/dashboard/overview", params={"date": "2026-12-11", "days": window})
                 self.assertEqual(res.status_code, 200, res.text)
@@ -599,7 +624,7 @@ class TestWeeks5And6(unittest.TestCase):
             store,
             missing_tables={"food_recommendations", "meal_plans", "meal_plan_items", "progress_snapshots"},
         )
-        with p_503[0], p_503[1], p_503[2], p_503[3], p_503[4], p_503[5], p_503[6], p_503[7], p_503[8]:
+        with p_503[0], p_503[1], p_503[2], p_503[3], p_503[4], p_503[5], p_503[6], p_503[7], p_503[8], p_503[9]:
             r503 = client_503.post("/api/meal-plans/generate", json={})
             self.assertEqual(r503.status_code, 503)
             self.assertIn("weeks5_6_schema_additive.sql", r503.text)
@@ -765,6 +790,511 @@ class TestWeeks5And6(unittest.TestCase):
                 ).status_code,
                 404,
             )
+
+    def test_08_meal_plan_activation_scheduling_recurrence_and_diary_sync(self):
+        store = _seed_store()
+        store["food_diary"] = []  # clean diary to verify zero leakage between planned & consumed
+        client, patches = _client_for(USER_A, store)
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+
+            # 1. Generate two plans -> both start as draft, neither is active yet
+            p1_res = client.post("/api/meal-plans/generate", json={"start_date": "2026-12-10"})
+            self.assertEqual(p1_res.status_code, 201, p1_res.text)
+            plan1 = p1_res.json()["data"]
+            self.assertEqual(plan1["status"], "draft")
+            self.assertFalse(plan1["is_active"])
+
+            p2_res = client.post("/api/meal-plans/generate", json={"start_date": "2026-12-10"})
+            self.assertEqual(p2_res.status_code, 201, p2_res.text)
+            plan2 = p2_res.json()["data"]
+
+            # 2. One-click activation of Plan 1
+            act1 = client.post(
+                f"/api/meal-plans/{plan1['id']}/activate",
+                json={"activation_start_date": "2026-12-10", "timezone": "Asia/Kolkata"},
+            )
+            self.assertEqual(act1.status_code, 200, act1.text)
+            act1_data = act1.json()["data"]
+            self.assertFalse(act1_data["already_active"])
+            self.assertTrue(act1_data["plan"]["is_active"])
+            self.assertEqual(act1_data["plan"]["activation_start_date"], "2026-12-10")
+            self.assertEqual(act1_data["plan"]["user_timezone"], "Asia/Kolkata")
+
+            # Active retrieval matches Plan 1
+            got_active = client.get("/api/meal-plans/active")
+            self.assertEqual(got_active.status_code, 200)
+            self.assertEqual(got_active.json()["data"]["id"], plan1["id"])
+
+            # Idempotent re-activation
+            re_act = client.post(
+                f"/api/meal-plans/{plan1['id']}/activate",
+                json={"activation_start_date": "2026-12-10", "timezone": "Asia/Kolkata"},
+            )
+            self.assertEqual(re_act.status_code, 200)
+            self.assertTrue(re_act.json()["data"]["already_active"])
+            self.assertIn("already active", str(re_act.json()).lower())
+
+            # 3. Date before start_date -> 'upcoming', 0 planned meals
+            pre_res = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-09"})
+            self.assertEqual(pre_res.status_code, 200)
+            self.assertEqual(pre_res.json()["data"]["schedule_state"], "upcoming")
+            self.assertEqual(len(pre_res.json()["data"]["planned_meals"]), 0)
+
+            # 4. Day 1 (2026-12-10): reading planned meals does NOT create food_diary entries
+            day1_res = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-10"})
+            self.assertEqual(day1_res.status_code, 200, day1_res.text)
+            day1_data = day1_res.json()["data"]
+            self.assertEqual(day1_data["schedule_state"], "active")
+            self.assertEqual(day1_data["day_number"], 1)
+            self.assertEqual(day1_data["cycle_number"], 1)
+            self.assertEqual(len(day1_data["planned_meals"]), 5)
+            self.assertEqual(len(store["food_diary"]), 0)
+
+            # Day 7 check (2026-12-16)
+            day7_res = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-16"})
+            self.assertEqual(day7_res.status_code, 200)
+            self.assertEqual(day7_res.json()["data"]["day_number"], 7)
+            self.assertEqual(day7_res.json()["data"]["cycle_number"], 1)
+
+            # 5. Mark Day 1 Breakfast as eaten -> creates 1 linked food_diary entry
+            breakfast_occ = day1_data["planned_meals"][0]
+            consume_res = client.post(
+                f"/api/food-diary/planned-meals/{breakfast_occ['occurrence_id']}/consume",
+                json={"portion_multiplier": 1.0},
+            )
+            self.assertEqual(consume_res.status_code, 200, consume_res.text)
+            c_data = consume_res.json()["data"]
+            self.assertFalse(c_data["already_recorded"])
+            self.assertEqual(c_data["occurrence"]["status"], "completed")
+            diary_entry_id = c_data["diary_entry"]["id"]
+            self.assertEqual(len(store["food_diary"]), 1)
+            self.assertEqual(store["food_diary"][0]["planned_occurrence_id"], breakfast_occ["occurrence_id"])
+            self.assertEqual(store["food_diary"][0]["food_source"], "meal_plan")
+
+            # Duplicate click guard -> returns already_recorded=True, zero duplicate food_diary entries
+            dup_res = client.post(
+                f"/api/food-diary/planned-meals/{breakfast_occ['occurrence_id']}/consume",
+                json={},
+            )
+            self.assertEqual(dup_res.status_code, 200)
+            self.assertTrue(dup_res.json()["data"]["already_recorded"])
+            self.assertEqual(len(store["food_diary"]), 1)
+
+            # 6. Week 2 Day 1 (2026-12-17) repeats Day 1 template cleanly with independent 'planned' status
+            week2_res = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-17"})
+            self.assertEqual(week2_res.status_code, 200, week2_res.text)
+            week2_data = week2_res.json()["data"]
+            self.assertEqual(week2_data["day_number"], 1)
+            self.assertEqual(week2_data["cycle_number"], 2)
+            self.assertEqual(week2_data["planned_meals"][0]["status"], "planned")
+            self.assertEqual(week2_data["planned_meals"][0]["dish_name"], breakfast_occ["dish_name"])
+
+            # 7. Skip Meal on Day 1 Lunch leaves actual food_diary count at 1
+            lunch_occ = day1_data["planned_meals"][2]
+            skip_res = client.post(f"/api/food-diary/planned-meals/{lunch_occ['occurrence_id']}/skip")
+            self.assertEqual(skip_res.status_code, 200, skip_res.text)
+            self.assertEqual(skip_res.json()["data"]["occurrence"]["status"], "skipped")
+            self.assertEqual(len(store["food_diary"]), 1)
+
+            # 8. Deleting linked food_diary entry reverts Day 1 Breakfast back to 'planned'
+            del_res = client.delete(f"/api/food-diary/{diary_entry_id}")
+            self.assertEqual(del_res.status_code, 200, del_res.text)
+            day1_after_del = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-10"}).json()["data"]
+            self.assertEqual(day1_after_del["planned_meals"][0]["status"], "planned")
+            self.assertIsNone(day1_after_del["planned_meals"][0]["food_diary_entry_id"])
+
+            # Manual Food Diary entry still works independently alongside synced plan
+            manual_res = client.post(
+                "/api/food-diary",
+                json={
+                    "food_name": "Roasted Makhana",
+                    "meal_type": "Snacks",
+                    "quantity": 30,
+                    "unit": "g",
+                    "calories": 105,
+                    "protein": 3.0,
+                    "carbohydrates": 20.0,
+                    "fat": 0.5,
+                    "consumed_at": "2026-12-10",
+                },
+            )
+            self.assertEqual(manual_res.status_code, 201, manual_res.text)
+
+            # 9. Activating Plan 2 without replace_existing -> 409; with replace_existing -> swaps active plan while preserving food_diary!
+            conflict_res = client.post(
+                f"/api/meal-plans/{plan2['id']}/activate",
+                json={"activation_start_date": "2026-12-10", "replace_existing": False},
+            )
+            self.assertEqual(conflict_res.status_code, 409)
+
+            swap_res = client.post(
+                f"/api/meal-plans/{plan2['id']}/activate",
+                json={"activation_start_date": "2026-12-10", "replace_existing": True},
+            )
+            self.assertEqual(swap_res.status_code, 200, swap_res.text)
+            self.assertEqual(client.get("/api/meal-plans/active").json()["data"]["id"], plan2["id"])
+            self.assertEqual(len(store["food_diary"]), 1)
+
+            # 10. Deactivate Plan 2 -> active becomes None, history preserved
+            deact_res = client.post(f"/api/meal-plans/{plan2['id']}/deactivate")
+            self.assertEqual(deact_res.status_code, 200, deact_res.text)
+            self.assertIsNone(client.get("/api/meal-plans/active").json().get("data"))
+            self.assertEqual(len(store["food_diary"]), 1)
+
+    def test_09_sync_customization_scopes_dashboard_comparison_and_security(self):
+        store = _seed_store()
+        store["food_diary"] = []
+        client, patches = _client_for(USER_A, store)
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+
+            plan = client.post("/api/meal-plans/generate", json={"start_date": "2026-12-10"}).json()["data"]
+            client.post(
+                f"/api/meal-plans/{plan['id']}/activate",
+                json={"activation_start_date": "2026-12-10", "timezone": "UTC"},
+            )
+
+            day1 = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-10"}).json()["data"]
+            day1_lunch = day1["planned_meals"][2]
+            original_lunch_name = day1_lunch["dish_name"]
+            day1_dinner = day1["planned_meals"][4]
+
+            # 1. Alternatives endpoint + safe replacement with scope="this_date" only changes 2026-12-10
+            alts_res = client.get(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/alternatives")
+            self.assertEqual(alts_res.status_code, 200, alts_res.text)
+            alts = alts_res.json()["data"]["alternatives"]
+            compat_foods = alts_res.json()["data"]["compatible_ingredients"]
+            self.assertGreater(len(alts), 0)
+            self.assertGreater(len(compat_foods), 1)
+            chosen_alt = alts[0]
+
+            mod_this_date = client.patch(
+                f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}",
+                json={"replacement_template_id": chosen_alt["template_id"], "scope": "this_date"},
+            )
+            self.assertEqual(mod_this_date.status_code, 200, mod_this_date.text)
+            self.assertEqual(mod_this_date.json()["data"]["scope"], "this_date")
+            self.assertTrue(mod_this_date.json()["data"]["occurrence"]["is_modified"])
+
+            # Week 2 same weekday (2026-12-17) keeps the ORIGINAL template lunch
+            week2 = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-17"}).json()["data"]
+            self.assertEqual(week2["planned_meals"][2]["dish_name"], original_lunch_name)
+
+            # 2. Allergy safety on manual ingredient edit -> 422
+            bad_edit = client.patch(
+                f"/api/food-diary/planned-meals/{day1_dinner['occurrence_id']}",
+                json={
+                    "dish_name": "Almond Bowl",
+                    "ingredients": [{"food_id": "usda:almonds_raw", "grams": 50}],
+                    "scope": "this_date",
+                },
+            )
+            self.assertEqual(bad_edit.status_code, 422)
+
+            # 3. Scope="future_repetitions" updates BOTH occurrence AND recurring template so Week 2 inherits it
+            mod_future = client.patch(
+                f"/api/food-diary/planned-meals/{day1_dinner['occurrence_id']}",
+                json={
+                    "dish_name": "Custom Spinach Chickpea Dinner",
+                    "ingredients": [
+                        {"food_id": compat_foods[0]["food_id"], "grams": 140},
+                        {"food_id": compat_foods[1]["food_id"], "grams": 120},
+                    ],
+                    "scope": "future_repetitions",
+                },
+            )
+            self.assertEqual(mod_future.status_code, 200, mod_future.text)
+            week2_after = client.get("/api/food-diary/planned-meals", params={"date": "2026-12-17"}).json()["data"]
+            self.assertEqual(week2_after["planned_meals"][4]["dish_name"], "Custom Spinach Chickpea Dinner")
+
+            # 4. Dashboard nutrition-comparison on unlogged active day -> actual_nutrition.calories is None (NO fake zero)
+            cmp_unlogged = client.get("/api/dashboard/nutrition-comparison", params={"date": "2026-12-10"})
+            self.assertEqual(cmp_unlogged.status_code, 200, cmp_unlogged.text)
+            c0 = cmp_unlogged.json()["data"]
+            self.assertTrue(c0["has_active_plan"])
+            self.assertFalse(c0["has_actual_entries"])
+            self.assertIsNone(c0["actual_nutrition"]["calories"])
+            self.assertGreater(c0["planned_nutrition"]["calories"], 0)
+
+            # Consume Day 1 Lunch -> actual nutrition & overview sync reflect consumption strictly
+            client.post(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/consume", json={})
+            cmp_logged = client.get("/api/dashboard/nutrition-comparison", params={"date": "2026-12-10"}).json()["data"]
+            self.assertTrue(cmp_logged["has_actual_entries"])
+            self.assertEqual(cmp_logged["actual_entries_count"], 1)
+            self.assertGreater(cmp_logged["actual_nutrition"]["calories"], 0)
+            self.assertEqual(cmp_logged["adherence_summary"]["today_completed"], 1)
+
+            ov = client.get("/api/dashboard/overview", params={"date": "2026-12-10", "days": 7}).json()["data"]
+            self.assertTrue(ov["sync_overview"]["schema_ready"])
+            self.assertEqual(ov["sync_overview"]["comparison"]["actual_entries_count"], 1)
+
+        # 5. Unauthenticated (401) across new sync routes
+        app.dependency_overrides.clear()
+        anon_client = TestClient(app)
+        self.assertEqual(anon_client.get("/api/meal-plans/active").status_code, 401)
+        self.assertEqual(anon_client.post(f"/api/meal-plans/{plan['id']}/activate", json={}).status_code, 401)
+        self.assertEqual(anon_client.post(f"/api/meal-plans/{plan['id']}/deactivate").status_code, 401)
+        self.assertEqual(anon_client.get("/api/food-diary/planned-meals").status_code, 401)
+        self.assertEqual(
+            anon_client.post(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/consume", json={}).status_code,
+            401,
+        )
+        self.assertEqual(
+            anon_client.post(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/skip").status_code,
+            401,
+        )
+        self.assertEqual(
+            anon_client.get(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/alternatives").status_code,
+            401,
+        )
+        self.assertEqual(
+            anon_client.patch(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}", json={}).status_code,
+            401,
+        )
+        self.assertEqual(anon_client.get("/api/dashboard/nutrition-comparison").status_code, 401)
+
+        # 6. Cross-user isolation (404)
+        client_b, p_b = _client_for(USER_B, store)
+        with ExitStack() as stack:
+            for p in p_b:
+                stack.enter_context(p)
+            self.assertEqual(client_b.post(f"/api/meal-plans/{plan['id']}/activate", json={}).status_code, 404)
+            self.assertEqual(client_b.post(f"/api/meal-plans/{plan['id']}/deactivate").status_code, 404)
+            self.assertEqual(
+                client_b.post(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/consume", json={}).status_code,
+                404,
+            )
+            self.assertEqual(
+                client_b.post(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/skip").status_code,
+                404,
+            )
+            self.assertEqual(
+                client_b.get(f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}/alternatives").status_code,
+                404,
+            )
+            self.assertEqual(
+                client_b.patch(
+                    f"/api/food-diary/planned-meals/{day1_lunch['occurrence_id']}",
+                    json={"replacement_template_id": chosen_alt["template_id"], "scope": "this_date"},
+                ).status_code,
+                404,
+            )
+
+        # 7. Missing sync table / column -> HTTP 503 with meal_plan_sync_additive.sql guidance
+        client_503, p_503 = _client_for(
+            USER_A,
+            store,
+            missing_tables={"meal_plan_occurrences"},
+            missing_columns={"meal_plans": {"is_active"}},
+        )
+        with ExitStack() as stack:
+            for p in p_503:
+                stack.enter_context(p)
+            r503 = client_503.get("/api/food-diary/planned-meals", params={"date": "2026-12-10"})
+            self.assertEqual(r503.status_code, 503)
+            self.assertIn("meal_plan_sync_additive.sql", r503.text)
+
+            dash503 = client_503.get("/api/dashboard/overview", params={"date": "2026-12-10"})
+            self.assertEqual(dash503.status_code, 200)
+            self.assertFalse(dash503.json()["data"]["sync_overview"]["schema_ready"])
+
+    def test_10_ingredient_food_search_allergy_diet_filters_and_nutrient_calc(self):
+        from ml_engine.recommendation.food_reference_db import is_food_compatible
+
+        store = _seed_store()
+
+        # 1. Verify external USDA/OpenFoodFacts dietary & allergy compatibility scanner
+        ext_chicken = {"food_id": "usda:ext_chk", "name": "Chicken Breast, Roasted", "category": "Poultry Products"}
+        ext_fish = {"food_id": "usda:ext_fsh", "name": "Atlantic Salmon Fillet", "category": "Finfish"}
+        ext_egg = {"food_id": "usda:ext_egg", "name": "Egg, Whole, Raw", "category": "Dairy and Egg"}
+        ext_milk = {"food_id": "usda:ext_mlk", "name": "Whole Cow Milk", "category": "Dairy and Egg"}
+        ext_soy_milk = {"food_id": "usda:ext_soy", "name": "Soy Milk, Unsweetened Fortified", "category": "Beverages"}
+        ext_peanut = {"food_id": "off:ext_pnut", "name": "Crunchy Peanut Butter", "category": "Spreads"}
+
+        # Vegetarian rejects chicken, fish, egg; allows cow milk
+        self.assertFalse(is_food_compatible(ext_chicken, dietary_preference="Vegetarian")[0])
+        self.assertFalse(is_food_compatible(ext_fish, dietary_preference="Vegetarian")[0])
+        self.assertFalse(is_food_compatible(ext_egg, dietary_preference="Vegetarian")[0])
+        self.assertTrue(is_food_compatible(ext_milk, dietary_preference="Vegetarian")[0])
+
+        # Vegan rejects chicken, fish, egg, cow milk; allows soy milk
+        self.assertFalse(is_food_compatible(ext_milk, dietary_preference="Vegan")[0])
+        self.assertTrue(is_food_compatible(ext_soy_milk, dietary_preference="Vegan")[0])
+
+        # Dairy & Peanut allergies reject milk & peanut butter strictly
+        self.assertFalse(is_food_compatible(ext_milk, allergies=["Dairy"])[0])
+        self.assertFalse(is_food_compatible(ext_peanut, allergies=["Peanuts"])[0])
+
+        # 2. User A (Vegetarian + Peanut/Almond allergy) searches Paneer, Rice, Dal, Apple, Chicken, 1-char
+        client_a, patches_a = _client_for(USER_A, store)
+        with ExitStack() as stack:
+            for p in patches_a:
+                stack.enter_context(p)
+
+            # < 2 chars rejected -> 400
+            r_short = client_a.get("/api/foods/search", params={"q": "p", "source": "ifct", "respect_profile": "true"})
+            self.assertEqual(r_short.status_code, 400)
+
+            for kw in ("Paneer", "Rice", "Dal", "Apple"):
+                res_kw = client_a.get(
+                    "/api/foods/search",
+                    params={"q": kw, "source": "ifct", "respect_profile": "true"},
+                )
+                self.assertEqual(res_kw.status_code, 200, res_kw.text)
+                self.assertGreater(res_kw.json()["data"]["total_results"], 0, f"Expected results for {kw}")
+
+            # Unavailable food -> 0 results cleanly
+            r_missing = client_a.get(
+                "/api/foods/search",
+                params={"q": "ZzzUnmatchedExoticXyz", "source": "ifct", "respect_profile": "true"},
+            )
+            self.assertEqual(r_missing.status_code, 200)
+            self.assertEqual(r_missing.json()["data"]["total_results"], 0)
+
+            # Chicken & Almonds hidden for Vegetarian + Almond-allergic User A
+            r_chk = client_a.get("/api/foods/search", params={"q": "Chicken", "source": "ifct", "respect_profile": "true"})
+            self.assertEqual(r_chk.json()["data"]["total_results"], 0)
+
+            # Generate + activate plan, then customize using live external USDA ingredient & unavailable micro preservation
+            plan = client_a.post("/api/meal-plans/generate", json={"start_date": "2026-12-10"}).json()["data"]
+            client_a.post(
+                f"/api/meal-plans/{plan['id']}/activate",
+                json={"activation_start_date": "2026-12-10", "timezone": "UTC"},
+            )
+            day1 = client_a.get("/api/food-diary/planned-meals", params={"date": "2026-12-10"}).json()["data"]
+            occ = day1["planned_meals"][2]  # Lunch
+            meal_item_id = occ["meal_plan_item_id"]
+
+            fake_usda_broccoli = {
+                "food_id": "usda:999001",
+                "external_id": "999001",
+                "source": "usda",
+                "source_label": "USDA FoodData Central",
+                "category": "Vegetables",
+                "name": "Broccoli, Steamed",
+                "base_quantity": 100.0,
+                "base_unit": "g",
+                "serving_size": 90.0,
+                "serving_unit": "g",
+                "supported_units": ["g", "serving"],
+                "calories": 35.0,
+                "protein": 2.4,
+                "carbohydrates": 7.2,
+                "fat": 0.4,
+                "fiber": 3.3,
+                "sugar": 1.4,
+                "saturated_fat": 0.1,
+                "micronutrients": {
+                    "iron": {"label": "Iron", "amount": 0.67, "unit": "mg", "available": True},
+                    "calcium": {"label": "Calcium", "amount": 40.0, "unit": "mg", "available": True},
+                    "vitamin_d": {"label": "Vitamin D", "amount": None, "unit": "mcg", "available": False},
+                    "vitamin_b12": {"label": "Vitamin B12", "amount": 0.0, "unit": "mcg", "available": True},
+                },
+            }
+            fake_usda_peanut = {
+                "food_id": "usda:999002",
+                "external_id": "999002",
+                "source": "usda",
+                "source_label": "USDA FoodData Central",
+                "category": "Nuts",
+                "name": "Roasted Peanut Sauce",
+                "base_quantity": 100.0,
+                "base_unit": "g",
+                "supported_units": ["g"],
+                "calories": 588.0,
+                "protein": 25.0,
+                "carbohydrates": 20.0,
+                "fat": 50.0,
+                "micronutrients": {},
+            }
+
+            async def _mock_get_food_details(fid):
+                if fid == "usda:999001":
+                    return fake_usda_broccoli
+                if fid == "usda:999002":
+                    return fake_usda_peanut
+                from fastapi import HTTPException
+                raise HTTPException(status_code=404, detail="Not found")
+
+            with patch(
+                "services.meal_planner_service.FoodSearchService.get_food_details",
+                side_effect=_mock_get_food_details,
+            ):
+                # Adding peanut sauce authoritatively rejected -> 422
+                bad_save = client_a.patch(
+                    f"/api/food-diary/planned-meals/{occ['occurrence_id']}",
+                    json={
+                        "ingredients": [{"food_id": "usda:999002", "quantity": 40, "unit": "g"}],
+                        "scope": "this_date",
+                    },
+                )
+                self.assertEqual(bad_save.status_code, 422, bad_save.text)
+
+                # Invalid negative/zero quantity rejected -> 422
+                bad_qty = client_a.patch(
+                    f"/api/food-diary/planned-meals/{occ['occurrence_id']}",
+                    json={
+                        "ingredients": [{"food_id": "ifct:rice_cooked", "quantity": -10, "unit": "g"}],
+                        "scope": "this_date",
+                    },
+                )
+                self.assertEqual(bad_qty.status_code, 422)
+
+                # Adding IFCT Paneer + external USDA Broccoli using both 'g' and 'serving' -> succeeds + keeps vitamin_d unavailable
+                good_occ = client_a.patch(
+                    f"/api/food-diary/planned-meals/{occ['occurrence_id']}",
+                    json={
+                        "dish_name": "Paneer & Steamed Broccoli Bowl",
+                        "ingredients": [
+                            {"food_id": "ifct:paneer", "quantity": 100, "unit": "g"},
+                            {"food_id": "usda:999001", "quantity": 1, "unit": "serving"},
+                        ],
+                        "scope": "this_date",
+                    },
+                )
+                self.assertEqual(good_occ.status_code, 200, good_occ.text)
+                occ_out = good_occ.json()["data"]["occurrence"]
+                self.assertEqual(occ_out["dish_name"], "Paneer & Steamed Broccoli Bowl")
+                self.assertEqual(len(occ_out["ingredients"]), 2)
+                # Broccoli vitamin_d is unavailable (None), Paneer vitamin_d may be 0 or unavailable -> check broccoli-only single item preserves unavailable
+                only_broc = client_a.patch(
+                    f"/api/meal-plans/{plan['id']}/meals/{meal_item_id}",
+                    json={
+                        "dish_name": "Steamed Broccoli Side",
+                        "ingredients": [{"food_id": "usda:999001", "quantity": 200, "unit": "g"}],
+                    },
+                )
+                self.assertEqual(only_broc.status_code, 200, only_broc.text)
+                upd_meal = only_broc.json()["data"]["updated_meal"]
+                self.assertAlmostEqual(upd_meal["nutritional_totals"]["calories"], 70.0, places=1)
+                self.assertFalse(upd_meal["micronutrient_totals"]["vitamin_d"]["available"])
+                self.assertIsNone(upd_meal["micronutrient_totals"]["vitamin_d"]["amount"])
+                self.assertTrue(upd_meal["micronutrient_totals"]["vitamin_b12"]["available"])
+                self.assertEqual(upd_meal["micronutrient_totals"]["vitamin_b12"]["amount"], 0.0)
+
+        # 3. User B (Vegan + Dairy Allergy) -> Paneer is excluded in search & rejected (422) on save
+        client_b, patches_b = _client_for(USER_B, store)
+        with ExitStack() as stack:
+            for p in patches_b:
+                stack.enter_context(p)
+            r_pan_b = client_b.get(
+                "/api/foods/search",
+                params={"q": "Paneer", "source": "ifct", "respect_profile": "true"},
+            )
+            self.assertEqual(r_pan_b.status_code, 200)
+            self.assertEqual(r_pan_b.json()["data"]["total_results"], 0)
+            self.assertGreater(r_pan_b.json()["data"]["profile_filtering"]["excluded_count"], 0)
+
+            plan_b = client_b.post("/api/meal-plans/generate", json={"start_date": "2026-12-10"}).json()["data"]
+            meal_b_id = plan_b["days"][0]["meals"][2]["id"]
+            r_422_b = client_b.patch(
+                f"/api/meal-plans/{plan_b['id']}/meals/{meal_b_id}",
+                json={"ingredients": [{"food_id": "ifct:paneer", "quantity": 100, "unit": "g"}]},
+            )
+            self.assertEqual(r_422_b.status_code, 422, r_422_b.text)
 
 
 if __name__ == "__main__":

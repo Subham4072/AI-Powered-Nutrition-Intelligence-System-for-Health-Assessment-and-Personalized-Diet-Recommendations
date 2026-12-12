@@ -15,6 +15,10 @@ import httpx
 from fastapi import HTTPException, status
 
 from data.food_composition_db import search_curated_foods, get_curated_food_by_id
+from ml_engine.recommendation.food_reference_db import (
+    build_unified_food_catalog,
+    is_food_compatible,
+)
 from utils.nutrition_calc import TRACKED_MICRONUTRIENTS
 
 logger = logging.getLogger("vitanex.foods")
@@ -373,6 +377,12 @@ def normalize_off_food(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "source_label": "OpenFoodFacts",
         "category": _clean_tag_text(raw.get("categories")) or "Packaged Product",
         "description": _clean_tag_text(raw.get("generic_name")),
+        "ingredients_text": (raw.get("ingredients_text") or "").strip() or None,
+        "allergens": [
+            str(tag).split(":", 1)[-1].strip().lower()
+            for tag in (raw.get("allergens_tags") or [])
+            if tag
+        ],
         "data_type": "Packaged Product",
         "name": name,
         "brand": brand,
@@ -418,6 +428,10 @@ class FoodSearchService:
         query: str,
         source: Optional[str] = None,
         limit: int = 10,
+        respect_profile: bool = False,
+        dietary_preference: Optional[str] = None,
+        allergies: Optional[List[str]] = None,
+        restrictions: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         clean_q = (query or "").strip()
         if len(clean_q) < 2:
@@ -438,7 +452,7 @@ class FoodSearchService:
 
         usda_key = (os.getenv("USDA_API_KEY") or "").strip()
         max_total = max(4, min(limit, 25))
-        per_source = max(6, min(max_total, 12))
+        per_source = max(8 if respect_profile else 6, min(max_total * (2 if respect_profile else 1), 16))
         results: List[Dict[str, Any]] = []
         source_status: Dict[str, Any] = {}
 
@@ -449,11 +463,21 @@ class FoodSearchService:
                 limit=per_source,
             )
             results.extend(curated_matches)
-            if curated_matches:
+            if respect_profile or selected_source in ("all", "ifct", "curated"):
+                seen_ids = {item["food_id"] for item in results}
+                q_tokens = [t for t in clean_q.lower().split() if t]
+                for ref_item in build_unified_food_catalog():
+                    if ref_item["food_id"] in seen_ids:
+                        continue
+                    searchable = f"{ref_item.get('name', '').lower()} {ref_item.get('category', '').lower()} {ref_item.get('description', '').lower()}"
+                    if all(tok in searchable for tok in q_tokens):
+                        results.append(ref_item)
+                        seen_ids.add(ref_item["food_id"])
+            if results:
                 source_status["composition_db"] = {
                     "status": "ok",
-                    "count": len(curated_matches),
-                    "message": f"Found {len(curated_matches)} verified IFCT/USDA items",
+                    "count": len(results),
+                    "message": f"Found {len(results)} verified IFCT/USDA items",
                 }
 
         async with httpx.AsyncClient(timeout=10.0, headers=HTTP_HEADERS) as client:
@@ -581,6 +605,32 @@ class FoodSearchService:
             )
 
         q_lower = clean_q.lower()
+        excluded_count = 0
+        if respect_profile:
+            catalog_tags = {f["food_id"]: f for f in build_unified_food_catalog()}
+            compatible_results: List[Dict[str, Any]] = []
+            for item in results:
+                tag_ref = catalog_tags.get(item.get("food_id"))
+                check_target = item
+                if tag_ref and not item.get("diet_classes"):
+                    check_target = {
+                        **item,
+                        "diet_classes": tag_ref.get("diet_classes") or [],
+                        "allergens": tag_ref.get("allergens") or item.get("allergens") or [],
+                        "restrictions": tag_ref.get("restrictions") or [],
+                    }
+                ok, _reason = is_food_compatible(
+                    check_target,
+                    dietary_preference=dietary_preference,
+                    allergies=allergies,
+                    restrictions=restrictions,
+                )
+                if ok:
+                    compatible_results.append(item)
+                else:
+                    excluded_count += 1
+            results = compatible_results
+
         results.sort(key=lambda item: _relevance_score(item, q_lower))
         results = results[:max_total]
 
@@ -590,6 +640,11 @@ class FoodSearchService:
             "total_results": len(results),
             "results": results,
             "source_status": source_status,
+            "profile_filtering": {
+                "applied": bool(respect_profile),
+                "excluded_count": excluded_count,
+                "dietary_preference": dietary_preference if respect_profile else None,
+            },
         }
 
     @staticmethod
@@ -601,6 +656,9 @@ class FoodSearchService:
         curated_hit = get_curated_food_by_id(raw_id)
         if curated_hit:
             return curated_hit
+        for ref_item in build_unified_food_catalog():
+            if ref_item["food_id"].lower() == raw_id.lower():
+                return ref_item
 
         if ":" in raw_id:
             prefix, external_id = raw_id.split(":", 1)

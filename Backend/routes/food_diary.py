@@ -6,6 +6,8 @@ All operations strictly require an authenticated user and scope data by `current
 from typing import Optional
 from fastapi import APIRouter, Depends, Query, status
 from schemas.food_diary import FoodDiaryCreate, FoodDiaryUpdate
+from schemas.weeks5_6 import ConsumePlannedMealRequest, ModifyPlannedMealRequest
+from services.meal_plan_sync_service import MealPlanSyncService
 from services.nutrition_service import NutritionService
 from utils.auth_deps import AuthenticatedUser, get_current_user
 from utils.helpers import standard_response
@@ -59,6 +61,80 @@ def add_food_entry(
         status="success",
         message=f"Added '{created['food_name']}' to {created['meal_type']}",
         data=created,
+    )
+
+
+@router.get("/planned-meals", summary="Get Active Meal Plan's Scheduled Meals for Date")
+def get_planned_meals_for_date(
+    date: Optional[str] = Query(None, description="Local calendar date in YYYY-MM-DD format"),
+    timezone: Optional[str] = Query(None, description="Optional IANA timezone identifier"),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlanSyncService.get_planned_meals_for_date(
+        current_user, date_str=date, tz_name=timezone, create_if_missing=True
+    )
+    return standard_response(
+        status="success",
+        message="Scheduled meals retrieved successfully",
+        data=data,
+    )
+
+
+@router.post("/planned-meals/{occurrence_id}/consume", summary="Confirm Consuming a Planned Meal")
+def consume_planned_meal(
+    occurrence_id: str,
+    payload: ConsumePlannedMealRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlanSyncService.consume_planned_meal(
+        occurrence_id, payload.model_dump(), current_user
+    )
+    return standard_response(
+        status="success",
+        message=data.get("message") or "Planned meal logged to Food Diary",
+        data=data,
+    )
+
+
+@router.post("/planned-meals/{occurrence_id}/skip", summary="Skip a Planned Meal Occurrence")
+def skip_planned_meal(
+    occurrence_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlanSyncService.skip_planned_meal(occurrence_id, current_user)
+    return standard_response(
+        status="success",
+        message=data.get("message") or "Planned meal skipped",
+        data=data,
+    )
+
+
+@router.get("/planned-meals/{occurrence_id}/alternatives", summary="Get Safe Alternative Meals for Planned Occurrence")
+def get_planned_meal_alternatives(
+    occurrence_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlanSyncService.get_occurrence_alternatives(occurrence_id, current_user)
+    return standard_response(
+        status="success",
+        message="Compatible alternative meals retrieved successfully",
+        data=data,
+    )
+
+
+@router.patch("/planned-meals/{occurrence_id}", summary="Customize a Planned Meal (This Date or Future Repetitions)")
+async def modify_planned_meal(
+    occurrence_id: str,
+    payload: ModifyPlannedMealRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = await MealPlanSyncService.modify_planned_meal(
+        occurrence_id, payload.model_dump(), current_user
+    )
+    return standard_response(
+        status="success",
+        message=data.get("message") or "Planned meal updated successfully",
+        data=data,
     )
 
 
