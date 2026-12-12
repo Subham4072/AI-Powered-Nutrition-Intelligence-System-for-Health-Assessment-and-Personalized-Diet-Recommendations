@@ -610,6 +610,162 @@ class TestWeeks5And6(unittest.TestCase):
             self.assertFalse(dash503.json()["data"]["meal_plan_overview"]["schema_ready"])
             self.assertFalse(dash503.json()["data"]["progress_overview"]["schema_ready"])
 
+    def test_07_individual_meal_alternatives_ingredient_editing_and_safety(self):
+        store = _seed_store()
+        client, patches = _client_for(USER_A, store)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], patches[7], patches[8]:
+            plan = client.post("/api/meal-plans/generate", json={"start_date": "2026-12-10"}).json()["data"]
+            plan_id = plan["id"]
+
+            # Mark Day 1 Lunch as completed and Day 2 Dinner as skipped BEFORE customizing Day 2 Breakfast
+            day1_lunch = next(m for m in plan["days"][0]["meals"] if m["meal_slot"] == "Lunch")
+            day2_dinner = next(m for m in plan["days"][1]["meals"] if m["meal_slot"] == "Dinner")
+            client.post(f"/api/meal-plans/{plan_id}/complete-meal", json={"meal_item_id": day1_lunch["id"], "status": "completed"})
+            client.post(f"/api/meal-plans/{plan_id}/complete-meal", json={"meal_item_id": day2_dinner["id"], "status": "skipped"})
+
+            plan = client.get(f"/api/meal-plans/{plan_id}").json()["data"]
+            day2_breakfast = next(m for m in plan["days"][1]["meals"] if m["meal_slot"] == "Breakfast")
+            day2_lunch = next(m for m in plan["days"][1]["meals"] if m["meal_slot"] == "Lunch")
+            day3_dinner = next(m for m in plan["days"][2]["meals"] if m["meal_slot"] == "Dinner")
+
+            other_meals_before = [
+                (m["id"], m["dish_name"], m["adherence_status"], m["nutritional_totals"]["calories"])
+                for d in plan["days"]
+                for m in d["meals"]
+                if m["id"] != day2_breakfast["id"]
+            ]
+
+            # 1. Inspect alternatives & safe ingredient catalog for Day 2 Breakfast
+            alt_res = client.get(f"/api/meal-plans/{plan_id}/meals/{day2_breakfast['id']}/alternatives")
+            self.assertEqual(alt_res.status_code, 200, alt_res.text)
+            alt_data = alt_res.json()["data"]
+            self.assertEqual(alt_data["meal_slot"], "Breakfast")
+            self.assertGreater(len(alt_data["alternatives"]), 0)
+            self.assertGreater(len(alt_data["compatible_ingredients"]), 0)
+
+            # Verify no alternative contains Eggs, Chicken, Fish, Peanuts, or Almonds for Vegetarian + Almond/Peanut allergy USER_A
+            for alt in alt_data["alternatives"]:
+                self.assertEqual(alt["meal_slot"], "Breakfast")
+                for cmp_row in alt["comparison"]:
+                    self.assertIn("original", cmp_row)
+                    self.assertIn("alternative", cmp_row)
+                    self.assertIn("delta", cmp_row)
+                for ing in alt["ingredients"]:
+                    for banned in ("egg", "fish", "chicken", "almond", "peanut"):
+                        self.assertNotIn(banned, ing["name"].lower())
+
+            # Ensure incompatible ingredients are absent from compatible_ingredients too
+            compat_ids = {c["food_id"] for c in alt_data["compatible_ingredients"]}
+            self.assertNotIn("usda:egg_boiled", compat_ids)
+            self.assertNotIn("usda:almonds_raw", compat_ids)
+
+            # 2. Replace Day 2 Breakfast with an explicit safe alternative
+            chosen_alt = alt_data["alternatives"][0]
+            rep_res = client.post(
+                f"/api/meal-plans/{plan_id}/replace-meal",
+                json={
+                    "meal_item_id": day2_breakfast["id"],
+                    "replacement_template_id": chosen_alt["template_id"],
+                },
+            )
+            self.assertEqual(rep_res.status_code, 200, rep_res.text)
+            updated_plan = rep_res.json()["data"]
+
+            updated_d2_bf = next(m for m in updated_plan["days"][1]["meals"] if m["meal_slot"] == "Breakfast")
+            self.assertEqual(updated_d2_bf["dish_name"], chosen_alt["dish_name"])
+
+            # Verify ALL other 34 meals & their completed/skipped statuses are strictly intact!
+            other_meals_after = [
+                (m["id"], m["dish_name"], m["adherence_status"], m["nutritional_totals"]["calories"])
+                for d in updated_plan["days"]
+                for m in d["meals"]
+                if m["id"] != day2_breakfast["id"]
+            ]
+            self.assertEqual(other_meals_after, other_meals_before)
+
+            # 3. Attempting explicit non-vegetarian/egg replacement template must fail cleanly (422) without corrupting plan
+            bad_rep = client.post(
+                f"/api/meal-plans/{plan_id}/replace-meal",
+                json={
+                    "meal_item_id": day2_breakfast["id"],
+                    "replacement_template_id": "bf_ragi_roti_eggs_spinach",
+                },
+            )
+            self.assertEqual(bad_rep.status_code, 422)
+
+            # 4. Also verify replacing Lunch, Morning Snack, and Dinner independently works cleanly
+            for target_slot_meal in (day2_lunch, day3_dinner):
+                s_alts = client.get(f"/api/meal-plans/{plan_id}/meals/{target_slot_meal['id']}/alternatives").json()["data"]["alternatives"]
+                if s_alts:
+                    r_slot = client.post(
+                        f"/api/meal-plans/{plan_id}/replace-meal",
+                        json={"meal_item_id": target_slot_meal["id"], "replacement_template_id": s_alts[0]["template_id"]},
+                    )
+                    self.assertEqual(r_slot.status_code, 200)
+
+            # 5. Edit Ingredients (PATCH): change quantities + add Pumpkin Seeds + keep completed status on Lunch!
+            patch_res = client.patch(
+                f"/api/meal-plans/{plan_id}/meals/{day1_lunch['id']}",
+                json={
+                    "dish_name": "Custom High-Iron Chickpea Bowl",
+                    "ingredients": [
+                        {"food_id": "ifct:chickpeas_cooked", "grams": 200},
+                        {"food_id": "usda:pumpkin_seeds", "grams": 30},
+                    ],
+                    "preserve_completion_status": True,
+                },
+            )
+            self.assertEqual(patch_res.status_code, 200, patch_res.text)
+            p_data = patch_res.json()["data"]
+            edited_meal = p_data["updated_meal"]
+            self.assertEqual(edited_meal["dish_name"], "Custom High-Iron Chickpea Bowl")
+            self.assertEqual(edited_meal["adherence_status"], "completed")
+            # Chickpeas cooked (200g -> 164*2=328 kcal) + Pumpkin seeds (30g -> 559*0.3=167.7 kcal) = 495.7 kcal
+            self.assertAlmostEqual(edited_meal["nutritional_totals"]["calories"], 495.7, places=1)
+            # Daily summary recalculated accurately in returned plan
+            d1_cals = p_data["meal_plan"]["days"][0]["daily_nutrition"]["macros"]["calories"]
+            sum_d1_meals = round(sum(m["nutritional_totals"]["calories"] for m in p_data["meal_plan"]["days"][0]["meals"]), 1)
+            self.assertAlmostEqual(d1_cals, sum_d1_meals, places=1)
+
+            # 6. Allergy/Dietary violation during PATCH (Nut allergy usda:almonds_raw / Egg usda:egg_boiled) -> 422 without modifying meal
+            bad_patch = client.patch(
+                f"/api/meal-plans/{plan_id}/meals/{day1_lunch['id']}",
+                json={
+                    "ingredients": [{"food_id": "usda:almonds_raw", "grams": 50}],
+                },
+            )
+            self.assertEqual(bad_patch.status_code, 422)
+            # Verify existing edited meal wasn't overwritten by failed request
+            refetch = client.get(f"/api/meal-plans/{plan_id}").json()["data"]
+            still_meal = next(m for m in refetch["days"][0]["meals"] if m["id"] == day1_lunch["id"])
+            self.assertEqual(still_meal["dish_name"], "Custom High-Iron Chickpea Bowl")
+
+        # 7. Unauthenticated & Two-User Isolation checks on new endpoints
+        app.dependency_overrides.clear()
+        anon_client = TestClient(app)
+        self.assertEqual(anon_client.get(f"/api/meal-plans/{plan_id}/meals/{day1_lunch['id']}/alternatives").status_code, 401)
+        self.assertEqual(
+            anon_client.patch(
+                f"/api/meal-plans/{plan_id}/meals/{day1_lunch['id']}",
+                json={"ingredients": [{"food_id": "ifct:chickpeas_cooked", "grams": 100}]},
+            ).status_code,
+            401,
+        )
+
+        client_b, p_b = _client_for(USER_B, store)
+        with p_b[0], p_b[1], p_b[2], p_b[3], p_b[4], p_b[5], p_b[6], p_b[7], p_b[8]:
+            self.assertEqual(
+                client_b.get(f"/api/meal-plans/{plan_id}/meals/{day1_lunch['id']}/alternatives").status_code,
+                404,
+            )
+            self.assertEqual(
+                client_b.patch(
+                    f"/api/meal-plans/{plan_id}/meals/{day1_lunch['id']}",
+                    json={"ingredients": [{"food_id": "ifct:chickpeas_cooked", "grams": 100}]},
+                ).status_code,
+                404,
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -17,6 +17,7 @@ import SymptomAssessment from './pages/SymptomAssessment';
 import BloodReports from './pages/BloodReports';
 import DeficiencyAnalysis from './pages/DeficiencyAnalysis';
 import Recommendations from './pages/Recommendations';
+import DietPlan from './pages/DietPlan';
 import Login from './pages/Login';
 import Signup from './pages/Signup';
 import ForgotPassword from './pages/ForgotPassword';
@@ -62,6 +63,7 @@ export default function App() {
                   <Route path="/blood-reports" element={<BloodReports />} />
                   <Route path="/deficiency-analysis" element={<DeficiencyAnalysis />} />
                   <Route path="/recommendations" element={<Recommendations />} />
+                  <Route path="/diet-plan" element={<DietPlan />} />
                 </Route>
               </Route>
 

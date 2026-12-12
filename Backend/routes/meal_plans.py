@@ -8,6 +8,7 @@ from schemas.weeks5_6 import (
     MealPlanGenerateRequest,
     RegenerateDayRequest,
     ReplaceMealRequest,
+    UpdateMealIngredientsRequest,
 )
 from services.meal_planner_service import MealPlannerService
 from utils.auth_deps import AuthenticatedUser, get_current_user
@@ -55,6 +56,37 @@ def get_meal_plan(plan_id: str, current_user: AuthenticatedUser = Depends(get_cu
     return standard_response(
         status="success",
         message="Meal plan retrieved successfully",
+        data=data,
+    )
+
+
+@router.get("/{plan_id}/meals/{meal_item_id}/alternatives", summary="Get Safe Alternatives & Compatible Ingredients for a Meal")
+def get_meal_alternatives(
+    plan_id: str,
+    meal_item_id: str,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlannerService.get_meal_alternatives(plan_id, meal_item_id, current_user)
+    return standard_response(
+        status="success",
+        message="Safe alternative meal options and ingredients retrieved successfully",
+        data=data,
+    )
+
+
+@router.patch("/{plan_id}/meals/{meal_item_id}", summary="Edit Meal Ingredients and Recalculate Nutrition")
+def update_meal_ingredients(
+    plan_id: str,
+    meal_item_id: str,
+    payload: UpdateMealIngredientsRequest,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+):
+    data = MealPlannerService.update_meal_ingredients(
+        plan_id, meal_item_id, payload.model_dump(), current_user
+    )
+    return standard_response(
+        status="success",
+        message="Meal ingredients and nutritional calculations updated successfully",
         data=data,
     )
 

@@ -647,6 +647,38 @@ EXTRA_VERIFIED_FOODS: List[Dict[str, Any]] = [
             vitamin_d=11.1, vitamin_e=0.01, vitamin_k=0.0, folate=23.0,
         ),
     },
+    {
+        "food_id": "usda:besan_gram_flour",
+        "external_id": "besan_gram_flour",
+        "source": "usda",
+        "source_label": "USDA SR Legacy (Chickpea Flour)",
+        "source_food_id": "16157",
+        "category": "Pulses & Flours",
+        "description": "Chickpea flour (Besan), rich in plant protein, iron, folate, magnesium, and zinc.",
+        "name": "Besan (Chickpea / Gram Flour)",
+        "diet_classes": ["vegan", "vegetarian", "eggetarian", "pescatarian", "non_vegetarian"],
+        "allergens": [],
+        "restrictions": ["gluten_free", "lactose_free", "low_sodium"],
+        "meal_roles": ["breakfast", "snack", "lunch", "dinner"],
+        "base_quantity": 100.0,
+        "base_unit": "g",
+        "serving_size": 50.0,
+        "serving_unit": "g",
+        "serving_description": "1/2 cup besan flour for 2 chillas (50 g)",
+        "calories": 387.0,
+        "protein": 22.39,
+        "carbohydrates": 57.82,
+        "fat": 6.69,
+        "fiber": 10.8,
+        "sugar": 10.84,
+        "saturated_fat": 0.69,
+        "micronutrients": _make_micros(
+            calcium=45.0, iron=4.86, magnesium=166.0, potassium=846.0, sodium=64.0,
+            zinc=2.81, phosphorus=318.0, vitamin_a=2.0, vitamin_b1=0.49, vitamin_b2=0.11,
+            vitamin_b3=1.76, vitamin_b6=0.49, vitamin_b12=0.0, vitamin_c=0.0,
+            vitamin_d=0.0, vitamin_e=0.83, vitamin_k=9.1, folate=437.0,
+        ),
+    },
 ]
 
 
@@ -858,54 +890,93 @@ def is_food_compatible(
     user_restrictions = normalize_allergy_tokens(restrictions)
     combined_exclusions = user_allergies | user_restrictions
 
-    # Build searchable tokens for this food
+    # Build searchable tokens from food name, description & explicit ingredients (NOT category tags like "Nuts & Seeds")
     food_allergens = {str(a).lower().strip() for a in (food.get("allergens") or [])}
     searchable_parts = [
         str(food.get("name") or "").lower(),
         str(food.get("description") or "").lower(),
-        str(food.get("category") or "").lower(),
         " ".join(str(x).lower() for x in (extra_text_ingredients or [])),
     ]
-    searchable_text = " ".join(searchable_parts)
+    raw_searchable = " ".join(searchable_parts)
+    # Remove negative marketing modifiers ("dairy-free", "gluten-free") so they never trigger false allergen hits
+    searchable_text = re.sub(
+        r"\b(dairy|milk|lactose|gluten|wheat|nut|peanut|soy|egg|fish)[-\s]+free\b",
+        " ",
+        raw_searchable,
+    )
+    # Remove plant-based "soy milk"/"oat milk"/"coconut milk"/"almond milk" ONLY for cow-dairy matching
+    dairy_searchable_text = re.sub(
+        r"\b(soy|soya|almond|oat|coconut|rice)\s+milk\b",
+        " ",
+        searchable_text,
+    )
+
+    _SPECIFIC_ALLERGEN_SYNONYMS: Dict[str, Set[str]] = {
+        "almond": {"almond", "almonds"},
+        "almonds": {"almond", "almonds"},
+        "walnut": {"walnut", "walnuts"},
+        "cashew": {"cashew", "cashews"},
+        "pistachio": {"pistachio", "pistachios"},
+    }
 
     # Restriction checks such as lactose-free / gluten-free / low-sodium / vegetarian sub-rules
     for excl in combined_exclusions:
         normalized_excl = excl.replace("-", "_").replace(" ", "_")
-        if normalized_excl in ("lactose_free", "dairy_free", "no_dairy", "milk_free"):
-            if "dairy" in food_allergens or any(w in searchable_text for w in _ALLERGY_SYNONYMS["dairy"]):
-                return False, f"excluded_by_restriction:{excl}"
+        if normalized_excl in ("lactose_free", "dairy_free", "no_dairy", "milk_free", "dairy", "milk", "lactose"):
+            if "dairy" in food_allergens or any(
+                re.search(rf"\b{re.escape(w)}\b", dairy_searchable_text) for w in _ALLERGY_SYNONYMS["dairy"]
+            ):
+                return False, f"excluded_by_restriction:{excl}" if "free" in normalized_excl or "no_" in normalized_excl else f"excluded_by_allergy:{excl}"
         elif normalized_excl in ("gluten_free", "no_gluten", "wheat_free", "celiac"):
-            if "gluten" in food_allergens or any(w in searchable_text for w in _ALLERGY_SYNONYMS["gluten"]):
+            if "gluten" in food_allergens or any(
+                re.search(rf"\b{re.escape(w)}\b", searchable_text) for w in _ALLERGY_SYNONYMS["gluten"]
+            ):
                 return False, f"excluded_by_restriction:{excl}"
         elif normalized_excl in ("nut_free", "no_nuts", "peanut_free", "tree_nut_free"):
             if any(k in food_allergens for k in ("peanut", "tree_nut", "almond", "nuts")) or any(
-                w in searchable_text for w in (_ALLERGY_SYNONYMS["peanut"] | _ALLERGY_SYNONYMS["tree_nut"])
+                re.search(rf"\b{re.escape(w)}\b", searchable_text)
+                for w in (_ALLERGY_SYNONYMS["peanut"] | _ALLERGY_SYNONYMS["tree_nut"])
             ):
                 return False, f"excluded_by_allergy:{excl}"
         elif normalized_excl in ("soy_free", "no_soy", "soya_free"):
-            if "soy" in food_allergens or any(w in searchable_text for w in _ALLERGY_SYNONYMS["soy"]):
+            if "soy" in food_allergens or any(
+                re.search(rf"\b{re.escape(w)}\b", searchable_text) for w in _ALLERGY_SYNONYMS["soy"]
+            ):
                 return False, f"excluded_by_allergy:{excl}"
         elif normalized_excl in ("egg_free", "no_egg", "no_eggs"):
-            if "egg" in food_allergens or any(w in searchable_text for w in _ALLERGY_SYNONYMS["egg"]):
+            if "egg" in food_allergens or any(
+                re.search(rf"\b{re.escape(w)}\b", searchable_text) for w in _ALLERGY_SYNONYMS["egg"]
+            ):
                 return False, f"excluded_by_allergy:{excl}"
         elif normalized_excl in ("no_seafood", "fish_free", "shellfish_free"):
-            if "fish" in food_allergens or any(w in searchable_text for w in _ALLERGY_SYNONYMS["fish"]):
+            if "fish" in food_allergens or any(
+                re.search(rf"\b{re.escape(w)}\b", searchable_text) for w in _ALLERGY_SYNONYMS["fish"]
+            ):
                 return False, f"excluded_by_allergy:{excl}"
         elif normalized_excl in ("no_chicken", "no_poultry", "no_meat"):
-            if "poultry" in food_allergens or any(w in searchable_text for w in _ALLERGY_SYNONYMS["poultry"]):
+            if "poultry" in food_allergens or any(
+                re.search(rf"\b{re.escape(w)}\b", searchable_text) for w in _ALLERGY_SYNONYMS["poultry"]
+            ):
                 return False, f"excluded_by_restriction:{excl}"
-
-        # Direct synonym expansion check against food allergens & text
-        for group_tokens in _ALLERGY_SYNONYMS.values():
-            if excl in group_tokens:
-                if (food_allergens & group_tokens) or any(
-                    re.search(rf"\b{re.escape(tok)}\b", searchable_text) for tok in group_tokens
-                ):
+        elif excl in _SPECIFIC_ALLERGEN_SYNONYMS:
+            spec_tokens = _SPECIFIC_ALLERGEN_SYNONYMS[excl]
+            if (food_allergens & spec_tokens) or any(
+                re.search(rf"\b{re.escape(tok)}\b", searchable_text) for tok in spec_tokens
+            ):
+                return False, f"excluded_by_allergy:{excl}"
+        else:
+            # Group synonym expansion for broad allergen groups (e.g., "peanut", "soy", "tree nuts", "fish", "gluten", "sesame")
+            matched_group = False
+            for group_tokens in _ALLERGY_SYNONYMS.values():
+                if excl in group_tokens:
+                    matched_group = True
+                    if (food_allergens & group_tokens) or any(
+                        re.search(rf"\b{re.escape(tok)}\b", searchable_text) for tok in group_tokens
+                    ):
+                        return False, f"excluded_by_allergy:{excl}"
+            if not matched_group:
+                if re.search(rf"\b{re.escape(excl)}\b", searchable_text) or excl in food_allergens:
                     return False, f"excluded_by_allergy:{excl}"
-
-        # Fallback literal token boundary match
-        if re.search(rf"\b{re.escape(excl)}\b", searchable_text) or excl in food_allergens:
-            return False, f"excluded_by_allergy:{excl}"
 
     return True, None
 

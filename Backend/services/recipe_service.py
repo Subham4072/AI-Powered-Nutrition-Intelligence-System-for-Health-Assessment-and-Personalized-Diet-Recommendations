@@ -312,6 +312,27 @@ CURATED_INTERNAL_RECIPES: List[Dict[str, Any]] = [
             "Serve warm idlis dipped in the spinach-tomato moong dal.",
         ],
     },
+    {
+        "recipe_id": "vitanex:besan_chilla_spinach",
+        "title": "Savory Besan Chilla (Chickpea Crepe) with Spinach & Tomato",
+        "aliases": ["besan chilla", "besan", "chickpea pancake", "chilla"],
+        "prep_time_minutes": 15,
+        "servings": 1,
+        "diet_classes": ["vegan", "vegetarian", "eggetarian", "pescatarian", "non_vegetarian"],
+        "allergens": [],
+        "target_nutrients": ["protein", "iron", "folate_b9", "magnesium", "zinc"],
+        "ingredients": [
+            {"name": "Besan (Chickpea / Gram Flour)", "quantity": 60, "unit": "g"},
+            {"name": "Spinach (Palak), Raw", "quantity": 50, "unit": "g"},
+            {"name": "Tomato, Raw", "quantity": 40, "unit": "g"},
+            {"name": "Onion, Raw", "quantity": 30, "unit": "g"},
+        ],
+        "steps": [
+            "Whisk besan (chickpea flour) with water, turmeric, and cumin into a smooth, lump-free batter.",
+            "Fold in finely chopped spinach, tomato, and onion.",
+            "Spread thinly onto a hot lightly greased tawa and cook 2-3 minutes per side until golden crisp.",
+        ],
+    },
 ]
 
 

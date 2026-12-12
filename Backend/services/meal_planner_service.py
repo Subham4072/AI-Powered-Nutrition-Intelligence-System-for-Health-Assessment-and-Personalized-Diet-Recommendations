@@ -147,6 +147,18 @@ MEAL_TEMPLATE_CATALOG: List[Dict[str, Any]] = [
             {"food_id": "ifct:tomato_raw", "grams": 40},
         ],
     },
+    {
+        "template_id": "bf_besan_chilla_spinach",
+        "slot": "Breakfast",
+        "dish_name": "Savory Besan Chilla (Chickpea Crepe) with Spinach & Tomato",
+        "target_nutrients": ["protein", "iron", "folate_b9", "magnesium", "zinc"],
+        "ingredients": [
+            {"food_id": "usda:besan_gram_flour", "grams": 60},
+            {"food_id": "ifct:spinach_raw", "grams": 50},
+            {"food_id": "ifct:tomato_raw", "grams": 40},
+            {"food_id": "ifct:onion_raw", "grams": 30},
+        ],
+    },
 
     # --- MORNING SNACK ---
     {
@@ -790,6 +802,139 @@ def _structure_plan_response(plan_row: Dict[str, Any], item_rows: List[Dict[str,
     }
 
 
+def _find_target_meal_item(
+    plan: Dict[str, Any],
+    meal_item_id: Optional[str] = None,
+    day_number: Optional[int] = None,
+    meal_slot: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Locate a single scheduled meal inside a plan or raise 404."""
+    for d in plan.get("days") or []:
+        for m in d.get("meals") or []:
+            if meal_item_id and m.get("id") == meal_item_id:
+                return m
+            if not meal_item_id and day_number and meal_slot:
+                if (
+                    int(m["day_number"]) == int(day_number)
+                    and m["meal_slot"].lower() == meal_slot.strip().lower()
+                ):
+                    return m
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Specified meal slot not found in this meal plan.",
+    )
+
+
+def _extract_meal_macro_micro_comparison(
+    orig_item: Dict[str, Any],
+    alt_macros: Dict[str, Any],
+    alt_micros: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Build transparent nutrient-by-nutrient diff keeping unavailable (`None`) distinct."""
+    orig_macros = orig_item.get("nutritional_totals") or {}
+    orig_micros = orig_item.get("micronutrient_totals") or {}
+
+    specs = [
+        ("calories", "Calories", "kcal", "macro"),
+        ("protein", "Protein", "g", "macro"),
+        ("carbohydrates", "Carbohydrates", "g", "macro"),
+        ("fat", "Fat", "g", "macro"),
+        ("fiber", "Fiber", "g", "macro"),
+        ("iron", "Iron", "mg", "micro"),
+        ("calcium", "Calcium", "mg", "micro"),
+        ("vitamin_d", "Vitamin D", "mcg", "micro"),
+        ("vitamin_b12", "Vitamin B12", "mcg", "micro"),
+        ("vitamin_c", "Vitamin C", "mg", "micro"),
+        ("zinc", "Zinc", "mg", "micro"),
+        ("magnesium", "Magnesium", "mg", "micro"),
+        ("folate", "Folate (B9)", "mcg", "micro"),
+        ("vitamin_a", "Vitamin A", "mcg", "micro"),
+    ]
+    rows: List[Dict[str, Any]] = []
+    for key, label, unit, kind in specs:
+        if kind == "macro":
+            o_val = orig_macros.get(key)
+            a_val = alt_macros.get(key)
+        else:
+            o_obj = orig_micros.get(key)
+            a_obj = alt_micros.get(key)
+            o_val = o_obj.get("amount") if isinstance(o_obj, dict) else None
+            a_val = a_obj.get("amount") if isinstance(a_obj, dict) else None
+
+        delta = (
+            round(float(a_val) - float(o_val), 2)
+            if (o_val is not None and a_val is not None)
+            else None
+        )
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "unit": unit,
+                "original": o_val,
+                "alternative": a_val,
+                "delta": delta,
+            }
+        )
+    return rows
+
+
+def _sync_plan_nutrition_summary(supabase, plan_id: str, user_id: str) -> Dict[str, Any]:
+    """Recompute plan-level weekly calorie/protein averages from persisted meal_plan_items."""
+    res_items = (
+        supabase.from_("meal_plan_items")
+        .select("*")
+        .eq("meal_plan_id", plan_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    all_items = res_items.data or []
+    by_day: Dict[int, List[Dict[str, Any]]] = {}
+    for row in all_items:
+        by_day.setdefault(int(row.get("day_number") or 1), []).append(row)
+
+    day_cals: List[float] = []
+    day_pros: List[float] = []
+    for d_items in by_day.values():
+        agg = _aggregate_day_nutrition(d_items)
+        if agg["macros"]["calories"] is not None:
+            day_cals.append(agg["macros"]["calories"])
+        if agg["macros"]["protein"] is not None:
+            day_pros.append(agg["macros"]["protein"])
+
+    summary = {
+        "avg_daily_calories": round(sum(day_cals) / len(day_cals), 1) if day_cals else None,
+        "avg_daily_protein_g": round(sum(day_pros) / len(day_pros), 1) if day_pros else None,
+        "total_meals_scheduled": len(all_items),
+    }
+    now_iso = datetime.now(timezone.utc).isoformat()
+    (
+        supabase.from_("meal_plans")
+        .update({"nutrition_summary": summary, "updated_at": now_iso})
+        .eq("id", plan_id)
+        .eq("user_id", user_id)
+        .execute()
+    )
+    return summary
+
+
+def _resolve_plan_constraints(plan: Dict[str, Any], user: AuthenticatedUser) -> Tuple[Optional[str], List[str], List[str]]:
+    """Use saved plan constraints merged with live Health Profile allergies/restrictions for strict safety."""
+    prof_snap = plan.get("profile_snapshot") or {}
+    dietary_pref = prof_snap.get("dietary_preference")
+    allergies = list(prof_snap.get("allergies") or [])
+    restrictions = list(prof_snap.get("restrictions") or [])
+    try:
+        live_profile = HealthService.get_profile(user) or {}
+        if not dietary_pref and live_profile.get("dietary_preference"):
+            dietary_pref = live_profile.get("dietary_preference")
+        allergies = sorted(set(allergies) | set(live_profile.get("allergies") or []))
+        restrictions = sorted(set(restrictions) | set(live_profile.get("restrictions") or []))
+    except Exception:
+        pass
+    return dietary_pref, allergies, restrictions
+
+
 class MealPlannerService:
     @staticmethod
     def generate_plan(payload: Dict[str, Any], user: AuthenticatedUser) -> Dict[str, Any]:
@@ -1049,67 +1194,201 @@ class MealPlannerService:
             return []
 
     @staticmethod
-    def replace_single_meal(
+    def get_meal_alternatives(
         plan_id: str,
-        payload: Dict[str, Any],
+        meal_item_id: str,
         user: AuthenticatedUser,
     ) -> Dict[str, Any]:
         """
-        Replace ONE scheduled meal inside `plan_id` with a different safe alternative,
-        leaving all 34 other meals intact.
+        Return verified, diet- & allergy-safe alternative meal options for a single scheduled
+        meal slot with transparent side-by-side nutritional comparison, PLUS the safe ingredient
+        catalog for ingredient-level customization.
         """
         plan = MealPlannerService.get_plan_by_id(plan_id, user)
-        meal_item_id = payload.get("meal_item_id")
-        target_day = payload.get("day_number")
-        target_slot = payload.get("meal_slot")
+        target_item = _find_target_meal_item(plan, meal_item_id=meal_item_id)
 
-        target_item: Optional[Dict[str, Any]] = None
-        for d in plan["days"]:
-            for m in d["meals"]:
-                if meal_item_id and m.get("id") == meal_item_id:
-                    target_item = m
-                    break
-                if not meal_item_id and target_day and target_slot:
-                    if int(m["day_number"]) == int(target_day) and m["meal_slot"].lower() == target_slot.strip().lower():
-                        target_item = m
-                        break
-            if target_item:
-                break
-
-        if not target_item:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Specified meal slot not found in this meal plan.",
-            )
-
-        prof_snap = plan.get("profile_snapshot") or {}
-        dietary_pref = prof_snap.get("dietary_preference")
-        allergies = prof_snap.get("allergies") or []
-        restrictions = prof_snap.get("restrictions") or []
+        dietary_pref, allergies, restrictions = _resolve_plan_constraints(plan, user)
         portion_scale = float((plan.get("daily_targets") or {}).get("portion_scale") or 1.0)
-        target_nutrients = plan.get("target_nutrients") or []
+        plan_targets = plan.get("target_nutrients") or []
+        orig_targets = target_item.get("target_nutrients_addressed") or plan_targets
 
-        food_by_id = {f["food_id"]: f for f in build_unified_food_catalog()}
+        catalog = build_unified_food_catalog()
+        food_by_id = {f["food_id"]: f for f in catalog}
+
+        # Filter safe templates for this meal slot, prioritizing overlap with original meal & plan goals
         pool = _filter_templates_for_user(
             target_item["meal_slot"],
             food_by_id=food_by_id,
             dietary_preference=dietary_pref,
             allergies=allergies,
             restrictions=restrictions,
-            target_nutrients=target_nutrients,
+            target_nutrients=orig_targets,
         )
         current_tid = (target_item.get("recipe_data") or {}).get("template_id")
-        alternatives = [
-            t for t in pool
-            if t["template_id"] != current_tid and t["dish_name"] != target_item["dish_name"]
-        ]
-        if not alternatives:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"No alternative safe template exists for '{target_item['meal_slot']}' under your current dietary/allergy restrictions.",
+
+        alternatives_out: List[Dict[str, Any]] = []
+        orig_target_set = set(orig_targets)
+        plan_target_set = set(plan_targets)
+
+        ranked_pool: List[Tuple[Tuple[int, int], Dict[str, Any]]] = []
+        for tmpl in pool:
+            if tmpl["template_id"] == current_tid or tmpl["dish_name"] == target_item["dish_name"]:
+                continue
+            t_set = set(tmpl.get("target_nutrients") or [])
+            ranked_pool.append(((len(t_set & orig_target_set), len(t_set & plan_target_set)), tmpl))
+
+        ranked_pool.sort(key=lambda p: p[0], reverse=True)
+
+        for _, tmpl in ranked_pool:
+            calc = _compute_template_nutrition(tmpl, food_by_id, portion_scale=portion_scale)
+            recipe_meta = RecipeService.get_recipe_details(
+                tmpl["dish_name"],
+                dietary_preference=dietary_pref,
+                allergies=allergies,
+                restrictions=restrictions,
+                prefer_external=False,
+            )
+            shared = sorted(set(tmpl.get("target_nutrients") or []) & (orig_target_set | plan_target_set))
+            explanation = (
+                f"Supports {', '.join(shared).replace('_', ' ')} while strictly matching your dietary preferences."
+                if shared
+                else "Balanced alternative matching your dietary and allergy profile."
+            )
+            alternatives_out.append(
+                {
+                    "template_id": tmpl["template_id"],
+                    "meal_slot": tmpl["slot"],
+                    "dish_name": tmpl["dish_name"],
+                    "ingredients": calc["ingredients"],
+                    "nutritional_totals": calc["nutritional_totals"],
+                    "micronutrient_totals": calc["micronutrient_totals"],
+                    "target_nutrients_addressed": list(tmpl["target_nutrients"]),
+                    "prep_time_minutes": recipe_meta.get("prep_time_minutes"),
+                    "explanation": explanation,
+                    "comparison": _extract_meal_macro_micro_comparison(
+                        target_item, calc["nutritional_totals"], calc["micronutrient_totals"]
+                    ),
+                }
             )
 
-        chosen = alternatives[0]
+        # Build strict allergy- & diet-safe ingredient catalog for "Edit Ingredients"
+        compatible_ingredients: List[Dict[str, Any]] = []
+        for food in catalog:
+            ok, _ = is_food_compatible(
+                food,
+                dietary_preference=dietary_pref,
+                allergies=allergies,
+                restrictions=restrictions,
+            )
+            if not ok:
+                continue
+            f_micros = food.get("micronutrients") or {}
+            compatible_ingredients.append(
+                {
+                    "food_id": food["food_id"],
+                    "name": food["name"],
+                    "category": food.get("category"),
+                    "source_label": food.get("source_label"),
+                    "default_grams": float(food.get("serving_size") or 100.0),
+                    "calories_per_100g": food.get("calories"),
+                    "protein_per_100g": food.get("protein"),
+                    "carbohydrates_per_100g": food.get("carbohydrates"),
+                    "fat_per_100g": food.get("fat"),
+                    "fiber_per_100g": food.get("fiber"),
+                    "micronutrients_per_100g": {
+                        k: (v.get("amount") if isinstance(v, dict) and v.get("available", True) else None)
+                        for k, v in f_micros.items()
+                    },
+                }
+            )
+
+        return {
+            "plan_id": plan_id,
+            "meal_item_id": meal_item_id,
+            "meal_slot": target_item["meal_slot"],
+            "day_number": target_item["day_number"],
+            "current_meal": target_item,
+            "alternatives": alternatives_out,
+            "compatible_ingredients": compatible_ingredients,
+            "constraints": {
+                "dietary_preference": dietary_pref or "Not specified",
+                "allergies": allergies,
+                "restrictions": restrictions,
+            },
+        }
+
+    @staticmethod
+    def replace_single_meal(
+        plan_id: str,
+        payload: Dict[str, Any],
+        user: AuthenticatedUser,
+    ) -> Dict[str, Any]:
+        """
+        Replace ONE scheduled meal inside `plan_id` with a user-selected or next safe alternative,
+        leaving all 34 other meals and their adherence statuses completely intact.
+        """
+        plan = MealPlannerService.get_plan_by_id(plan_id, user)
+        target_item = _find_target_meal_item(
+            plan,
+            meal_item_id=payload.get("meal_item_id"),
+            day_number=payload.get("day_number"),
+            meal_slot=payload.get("meal_slot"),
+        )
+
+        dietary_pref, allergies, restrictions = _resolve_plan_constraints(plan, user)
+        portion_scale = float((plan.get("daily_targets") or {}).get("portion_scale") or 1.0)
+        target_nutrients = plan.get("target_nutrients") or []
+
+        food_by_id = {f["food_id"]: f for f in build_unified_food_catalog()}
+        requested_tid = (payload.get("replacement_template_id") or "").strip() or None
+
+        if requested_tid:
+            tmpl_match = next((t for t in MEAL_TEMPLATE_CATALOG if t["template_id"] == requested_tid), None)
+            if not tmpl_match:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Requested replacement meal template '{requested_tid}' was not found.",
+                )
+            if tmpl_match["slot"].lower() != target_item["meal_slot"].lower():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Template '{tmpl_match['dish_name']}' is for '{tmpl_match['slot']}', not '{target_item['meal_slot']}'.",
+                )
+            for ing in tmpl_match["ingredients"]:
+                f_obj = food_by_id.get(ing["food_id"])
+                ok, reason = is_food_compatible(
+                    f_obj or {"name": ing["food_id"]},
+                    dietary_preference=dietary_pref,
+                    allergies=allergies,
+                    restrictions=restrictions,
+                )
+                if not f_obj or not ok:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Selected replacement meal violates your dietary or allergy restrictions ({reason or 'incompatible ingredient'}).",
+                    )
+            chosen = tmpl_match
+        else:
+            pool = _filter_templates_for_user(
+                target_item["meal_slot"],
+                food_by_id=food_by_id,
+                dietary_preference=dietary_pref,
+                allergies=allergies,
+                restrictions=restrictions,
+                target_nutrients=target_nutrients,
+            )
+            current_tid = (target_item.get("recipe_data") or {}).get("template_id")
+            alternatives = [
+                t for t in pool
+                if t["template_id"] != current_tid and t["dish_name"] != target_item["dish_name"]
+            ]
+            if not alternatives:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"No alternative safe template exists for '{target_item['meal_slot']}' under your current dietary/allergy restrictions.",
+                )
+            chosen = alternatives[0]
+
         replacement = _build_meal_item_dict(
             plan_id=plan_id,
             user_id=user.id,
@@ -1148,9 +1427,115 @@ class MealPlannerService:
                 .eq("user_id", user.id)
                 .execute()
             )
+            _sync_plan_nutrition_summary(supabase, plan_id, user.id)
             return MealPlannerService.get_plan_by_id(plan_id, user)
         except Exception as exc:
             raise_weeks5_6_db_error(exc, "meal_plan_items", user.id, "replace meal")
+            raise
+
+    @staticmethod
+    def update_meal_ingredients(
+        plan_id: str,
+        meal_item_id: str,
+        payload: Dict[str, Any],
+        user: AuthenticatedUser,
+    ) -> Dict[str, Any]:
+        """
+        Customize ingredients & gram quantities of ONE scheduled meal (`PATCH`), enforcing
+        allergy/diet constraints, recalculating verified macros & micronutrients, preserving
+        all other meals in the 7-day plan, and updating daily/plan summaries.
+        """
+        plan = MealPlannerService.get_plan_by_id(plan_id, user)
+        target_item = _find_target_meal_item(plan, meal_item_id=meal_item_id)
+
+        raw_ingredients = payload.get("ingredients") or []
+        if not raw_ingredients:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="At least one ingredient is required.",
+            )
+
+        dietary_pref, allergies, restrictions = _resolve_plan_constraints(plan, user)
+        food_by_id = {f["food_id"]: f for f in build_unified_food_catalog()}
+
+        validated_specs: List[Dict[str, Any]] = []
+        for entry in raw_ingredients:
+            fid = str(entry.get("food_id") or "").strip()
+            grams = entry.get("grams")
+            if not fid or fid not in food_by_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Ingredient '{fid}' is not present in the verified nutrition catalog.",
+                )
+            if grams is None or float(grams) <= 0 or float(grams) > 2000:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Ingredient quantity for '{fid}' must be between 0 and 2000 g.",
+                )
+            food_obj = food_by_id[fid]
+            ok, reason = is_food_compatible(
+                food_obj,
+                dietary_preference=dietary_pref,
+                allergies=allergies,
+                restrictions=restrictions,
+            )
+            if not ok:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Ingredient '{food_obj['name']}' conflicts with your dietary or allergy rules ({reason}).",
+                )
+            validated_specs.append({"food_id": fid, "grams": round(float(grams), 1)})
+
+        calc = _compute_template_nutrition(
+            {"ingredients": validated_specs},
+            food_by_id=food_by_id,
+            portion_scale=1.0,
+        )
+
+        custom_name = (payload.get("dish_name") or "").strip() or target_item["dish_name"]
+        existing_recipe_data = dict(target_item.get("recipe_data") or {})
+        existing_recipe_data["customized"] = True
+        existing_recipe_data["customized_at"] = datetime.now(timezone.utc).isoformat()
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        update_fields: Dict[str, Any] = {
+            "dish_name": custom_name,
+            "ingredients": calc["ingredients"],
+            "nutritional_totals": calc["nutritional_totals"],
+            "micronutrient_totals": calc["micronutrient_totals"],
+            "recipe_data": existing_recipe_data,
+            "updated_at": now_iso,
+        }
+        if not payload.get("preserve_completion_status", True):
+            update_fields["adherence_status"] = "pending"
+            update_fields["completed_at"] = None
+
+        supabase = get_authed_supabase_client(user.access_token)
+        try:
+            res = (
+                supabase.from_("meal_plan_items")
+                .update(update_fields)
+                .eq("id", target_item["id"])
+                .eq("meal_plan_id", plan_id)
+                .eq("user_id", user.id)
+                .execute()
+            )
+            if not res.data:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Meal item not found or access denied.",
+                )
+            _sync_plan_nutrition_summary(supabase, plan_id, user.id)
+            updated_plan = MealPlannerService.get_plan_by_id(plan_id, user)
+            updated_meal = _find_target_meal_item(updated_plan, meal_item_id=meal_item_id)
+            return {
+                "updated_meal": updated_meal,
+                "meal_plan": updated_plan,
+            }
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise_weeks5_6_db_error(exc, "meal_plan_items", user.id, "update meal ingredients")
             raise
 
     @staticmethod

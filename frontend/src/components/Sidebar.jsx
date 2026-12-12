@@ -14,7 +14,6 @@ import {
   X,
 } from 'lucide-react';
 import VitanexLogo from './VitanexLogo';
-import { useAuth } from '../context/AuthContext';
 
 export const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, end: true },
@@ -24,14 +23,11 @@ export const NAV_ITEMS = [
   { to: '/blood-reports', label: 'Blood Reports', icon: FileHeart },
   { to: '/deficiency-analysis', label: 'Deficiency Analysis', icon: Activity },
   { to: '/recommendations', label: 'Recommendations', icon: Sparkles },
-  { to: '/recommendations#meal-plan', label: 'Diet Plan', icon: CalendarDays },
+  { to: '/diet-plan', label: 'Diet Plan', icon: CalendarDays },
   { to: '/dashboard#progress', label: 'Progress', icon: LineChart },
 ];
 
 export default function Sidebar({ isOpen, onClose }) {
-  const { user, profile } = useAuth();
-  const displayName = profile?.fullName || user?.full_name || user?.email || 'Member';
-
   return (
     <>
       {/* Mobile Backdrop */}
@@ -129,56 +125,6 @@ export default function Sidebar({ isOpen, onClose }) {
             );
           })}
         </nav>
-
-        {/* Healthy Food Bowl Illustration Card at bottom of sidebar */}
-        <div className="p-4 border-t border-[#176B38]/30 relative z-10 shrink-0">
-          <div className="rounded-2xl bg-[#134925]/90 border border-white/10 p-4 shadow-inner relative overflow-hidden">
-            <div className="flex items-center gap-3">
-              {/* Healthy Food Bowl Illustration */}
-              <div className="h-12 w-12 rounded-xl bg-[#0F3D20] p-1.5 shrink-0 flex items-center justify-center border border-white/10 shadow-sm">
-                <svg viewBox="0 0 64 64" className="w-full h-full" fill="none">
-                  {/* Bowl */}
-                  <path
-                    d="M10 32 C10 46, 20 54, 32 54 C44 54, 54 46, 54 32 Z"
-                    fill="#DDF5D9"
-                    stroke="#176B38"
-                    strokeWidth="2"
-                  />
-                  {/* Greens */}
-                  <circle cx="24" cy="30" r="9" fill="#176B38" />
-                  <circle cx="36" cy="28" r="8" fill="#258548" />
-                  {/* Avocado slice */}
-                  <path d="M22 28 C26 22, 34 22, 36 29 Z" fill="#EAF2DF" stroke="#176B38" strokeWidth="1" />
-                  <circle cx="29" cy="27" r="3" fill="#8C5C26" />
-                  {/* Berries / Seeds */}
-                  <circle cx="43" cy="32" r="3" fill="#DC2626" />
-                  <circle cx="47" cy="30" r="2.5" fill="#F59E0B" />
-                  {/* Fork line */}
-                  <line x1="16" y1="18" x2="22" y2="28" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              </div>
-
-              <div className="min-w-0">
-                <span className="block text-xs font-bold text-white tracking-wide">
-                  Daily Wellness
-                </span>
-                <span className="block text-[11px] text-[#DDF5D9]/80 truncate mt-0.5">
-                  100% Whole Foods Focus
-                </span>
-              </div>
-            </div>
-
-            <div className="mt-3 flex items-center justify-between text-[11px] text-white/70 pt-2 border-t border-white/10">
-              <span className="flex items-center gap-1">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#10B981] animate-pulse" />
-                Optimal Track
-              </span>
-              <span className="text-[#DDF5D9] font-semibold truncate max-w-[110px]">
-                {displayName}
-              </span>
-            </div>
-          </div>
-        </div>
       </aside>
     </>
   );

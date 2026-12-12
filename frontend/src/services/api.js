@@ -153,6 +153,13 @@ export const api = {
     });
   },
 
+  patch: (endpoint, data) => {
+    return request(endpoint, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  },
+
   delete: (endpoint) => {
     return request(endpoint, { method: 'DELETE' });
   },
@@ -338,8 +345,17 @@ export const mealPlansAPI = {
   getLatest: () => api.get('/api/meal-plans/latest'),
   listHistory: () => api.get('/api/meal-plans/history'),
   getById: (planId) => api.get(`/api/meal-plans/${encodeURIComponent(planId)}`),
+  getAlternatives: (planId, mealItemId) =>
+    api.get(
+      `/api/meal-plans/${encodeURIComponent(planId)}/meals/${encodeURIComponent(mealItemId)}/alternatives`
+    ),
   replaceMeal: (planId, payload) =>
     api.post(`/api/meal-plans/${encodeURIComponent(planId)}/replace-meal`, payload),
+  updateMealIngredients: (planId, mealItemId, payload) =>
+    api.patch(
+      `/api/meal-plans/${encodeURIComponent(planId)}/meals/${encodeURIComponent(mealItemId)}`,
+      payload
+    ),
   regenerateDay: (planId, dayNumber) =>
     api.post(`/api/meal-plans/${encodeURIComponent(planId)}/regenerate-day`, {
       day_number: dayNumber,

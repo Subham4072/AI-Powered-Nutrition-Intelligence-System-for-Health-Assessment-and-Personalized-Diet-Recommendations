@@ -693,7 +693,7 @@ export default function Dashboard() {
                 <p className="text-xs text-[#617268] mt-0.5">Active dietary schedule &amp; adherence</p>
               </div>
               <Link
-                to="/recommendations#meal-plan"
+                to="/diet-plan"
                 className="text-xs font-bold text-[#176B38] hover:text-[#10B981] inline-flex items-center gap-1"
               >
                 <span>Open Planner</span>
@@ -748,7 +748,7 @@ export default function Dashboard() {
               <div className="rounded-2xl bg-[#FAF8F0] border border-dashed border-[#176B38]/25 p-5 text-center">
                 <p className="text-xs font-bold text-[#202B25]">No active 7-day meal plan yet</p>
                 <Link
-                  to="/recommendations#meal-plan"
+                  to="/diet-plan"
                   className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#166534] text-white px-3.5 py-1.5 text-xs font-semibold"
                 >
                   Build Meal Plan

@@ -35,6 +35,24 @@ class ReplaceMealRequest(BaseModel):
     meal_item_id: Optional[str] = Field(default=None, description="UUID of the scheduled meal row to replace.")
     day_number: Optional[int] = Field(default=None, ge=1, le=7)
     meal_slot: Optional[str] = Field(default=None)
+    replacement_template_id: Optional[str] = Field(
+        default=None,
+        description="Optional explicit alternative template_id selected by user from /alternatives.",
+    )
+
+
+class MealIngredientEditItem(BaseModel):
+    food_id: str = Field(..., min_length=1)
+    grams: float = Field(..., gt=0, le=2000)
+
+
+class UpdateMealIngredientsRequest(BaseModel):
+    dish_name: Optional[str] = Field(default=None, max_length=160)
+    ingredients: List[MealIngredientEditItem] = Field(..., min_length=1, max_length=25)
+    preserve_completion_status: bool = Field(
+        default=True,
+        description="Preserve the meal's current completed/skipped/pending adherence status when editing ingredients.",
+    )
 
 
 class RegenerateDayRequest(BaseModel):
