@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Bell, Calendar, Menu, ChevronRight, Sparkles, LogOut, UserCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from './Toast';
+import ProfileAvatar from './ProfileAvatar';
 
 export default function Navbar({ pageTitle, onMenuClick }) {
   const { user, profile, logout } = useAuth();
@@ -116,9 +117,13 @@ export default function Navbar({ pageTitle, onMenuClick }) {
               className="flex items-center gap-3 rounded-2xl p-1 hover:bg-[#DDF5D9]/40 transition-colors cursor-pointer text-left"
               aria-label="Account menu"
             >
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#DDF5D9] text-[#176B38] text-sm font-bold border border-[#176B38]/20 shadow-sm shrink-0">
-                {avatarInitial}
-              </div>
+              <ProfileAvatar
+                gender={profile?.gender}
+                avatarUrl={profile?.avatarUrl}
+                name={displayName}
+                sizeClass="h-10 w-10"
+                className="shadow-sm"
+              />
               <div className="hidden sm:block text-left max-w-[160px]">
                 <p className="text-sm font-bold text-[#202B25] leading-tight truncate">
                   {displayName}

@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../context/AuthContext';
+import ProfileAvatar from '../components/ProfileAvatar';
 
 const MEDICAL_CONDITION_OPTIONS = [
   'None',
@@ -108,7 +109,7 @@ function buildFormFromUser(userProfile, authUser) {
   return {
     name: userProfile?.fullName || userProfile?.name || authUser?.full_name || '',
     age: userProfile?.age ?? '',
-    gender: userProfile?.gender || 'Male',
+    gender: userProfile?.gender || '',
     heightCm: userProfile?.heightCm ?? '',
     weightKg: userProfile?.weightKg ?? '',
     medicalConditions: parsedMedical.list,
@@ -130,9 +131,9 @@ function buildFormFromUser(userProfile, authUser) {
 /*                        CUSTOM 3D-STYLED HEALTH ICONS                       */
 /* -------------------------------------------------------------------------- */
 
-function AvatarIllustration({ name = 'Member' }) {
+function AvatarIllustration({ name = 'Member', gender = '', avatarUrl = '' }) {
   return (
-    <div className="relative flex items-center justify-center">
+    <div className="relative flex items-center justify-center shrink-0">
       {/* Soft glowing aura */}
       <div
         className="absolute -inset-2 rounded-full bg-gradient-to-tr from-[#DDF5D9] via-[#EAF2DF] to-[#FAF8F0] blur-md opacity-80 -z-10"
@@ -141,7 +142,7 @@ function AvatarIllustration({ name = 'Member' }) {
 
       {/* Floating health badge 1: Heart pulse (Top Right) */}
       <div
-        className="absolute -top-1.5 -right-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-white text-rose-500 shadow-sm border border-rose-100 motion-safe:animate-bounce"
+        className="absolute -top-1.5 -right-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-white text-rose-500 shadow-sm border border-rose-100 motion-safe:animate-bounce"
         style={{ animationDuration: '3s' }}
         title="Active Cardiovascular Health"
       >
@@ -150,79 +151,21 @@ function AvatarIllustration({ name = 'Member' }) {
 
       {/* Floating health badge 2: Hydration (Bottom Left) */}
       <div
-        className="absolute -bottom-1 -left-1 flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#0D9488] shadow-sm border border-teal-100 motion-safe:animate-pulse"
+        className="absolute -bottom-1 -left-1 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-white text-[#0D9488] shadow-sm border border-teal-100 motion-safe:animate-pulse"
         style={{ animationDuration: '2.5s' }}
         title="Hydration Balance"
       >
         <Droplets className="h-3.5 w-3.5 fill-[#0D9488]" />
       </div>
 
-      {/* 3D Modern Avatar SVG */}
-      <svg
-        viewBox="0 0 80 80"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-        className="h-16 w-16 sm:h-18 sm:w-18 select-none transition-transform duration-300 group-hover:scale-105"
-        aria-label={`Avatar for ${name}`}
-      >
-        <defs>
-          <linearGradient id="avatar-bg" x1="0" y1="0" x2="80" y2="80" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#DDF5D9" />
-            <stop offset="60%" stopColor="#C8ECD2" />
-            <stop offset="100%" stopColor="#A7D7B5" />
-          </linearGradient>
-          <linearGradient id="avatar-skin" x1="40" y1="20" x2="40" y2="52" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#FFDFC4" />
-            <stop offset="100%" stopColor="#F5B895" />
-          </linearGradient>
-          <linearGradient id="avatar-hair" x1="26" y1="12" x2="54" y2="34" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#2E201B" />
-            <stop offset="100%" stopColor="#1B120E" />
-          </linearGradient>
-          <linearGradient id="avatar-shirt" x1="20" y1="56" x2="60" y2="80" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor="#176B38" />
-            <stop offset="100%" stopColor="#0E4423" />
-          </linearGradient>
-        </defs>
-
-        {/* Circular Background Container */}
-        <circle cx="40" cy="40" r="39" fill="url(#avatar-bg)" stroke="#176B38" strokeWidth="1.5" strokeOpacity="0.25" />
-
-        {/* Athletic Wellness Shirt / Shoulders */}
-        <path
-          d="M18 78 C20 62 28 56 40 56 C52 56 60 62 62 78 Z"
-          fill="url(#avatar-shirt)"
-          filter="drop-shadow(0 2px 4px rgba(23, 107, 56, 0.25))"
-        />
-        {/* Collar Accent */}
-        <path d="M34 56 C36 61 44 61 46 56" stroke="#DDF5D9" strokeWidth="2.5" strokeLinecap="round" />
-
-        {/* Neck */}
-        <rect x="36" y="44" width="8" height="13" rx="4" fill="#E8A985" />
-
-        {/* Head / Face */}
-        <ellipse cx="40" cy="35" rx="13" ry="15" fill="url(#avatar-skin)" filter="drop-shadow(0 2px 3px rgba(0,0,0,0.08))" />
-
-        {/* Friendly Face Detailing */}
-        {/* Cheeks */}
-        <circle cx="31" cy="38" r="2.5" fill="#F472B6" opacity="0.35" />
-        <circle cx="49" cy="38" r="2.5" fill="#F472B6" opacity="0.35" />
-
-        {/* Eyes (warm smiling eyes) */}
-        <path d="M31 33 Q 34 31 37 33" stroke="#2E201B" strokeWidth="1.8" strokeLinecap="round" />
-        <path d="M43 33 Q 46 31 49 33" stroke="#2E201B" strokeWidth="1.8" strokeLinecap="round" />
-
-        {/* Friendly Confident Smile */}
-        <path d="M35 41 Q 40 45 45 41" stroke="#2E201B" strokeWidth="1.6" strokeLinecap="round" />
-
-        {/* Modern Stylized Hair */}
-        <path
-          d="M27 32 C26 22 30 16 40 16 C50 16 54 22 53 32 C50 24 45 22 40 22 C34 22 29 25 27 32 Z"
-          fill="url(#avatar-hair)"
-        />
-        {/* Hair Swept Curl */}
-        <path d="M33 16 C38 12 47 13 50 18" stroke="#3E2B25" strokeWidth="2" strokeLinecap="round" />
-      </svg>
+      {/* Gender-Based Default or Custom Profile Avatar */}
+      <ProfileAvatar
+        gender={gender}
+        avatarUrl={avatarUrl}
+        name={name}
+        sizeClass="h-16 w-16 sm:h-18 sm:w-18"
+        className="border-2 border-[#176B38]/25 shadow-sm transition-transform duration-300 group-hover:scale-105"
+      />
     </div>
   );
 }
@@ -461,6 +404,9 @@ export default function HealthProfile() {
     if (!profile.age || Number.isNaN(ageNum) || !Number.isInteger(ageNum) || ageNum < 10 || ageNum > 120) {
       nextErrors.age = 'Age must be a whole number between 10 and 120.';
     }
+    if (!profile.gender) {
+      nextErrors.gender = 'Please select your gender.';
+    }
     const heightNum = Number(profile.heightCm);
     if (!profile.heightCm || Number.isNaN(heightNum) || heightNum < 90 || heightNum > 250) {
       nextErrors.heightCm = 'Height must be between 90 and 250 cm.';
@@ -578,7 +524,11 @@ export default function HealthProfile() {
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6 relative z-10">
           {/* Left: 3D Avatar + User Info */}
           <div className="flex items-center gap-4 sm:gap-5 min-w-0">
-            <AvatarIllustration name={profile.name} />
+            <AvatarIllustration
+              name={userProfile?.fullName || profile.name}
+              gender={userProfile?.gender}
+              avatarUrl={userProfile?.avatarUrl}
+            />
 
             <div className="min-w-0">
               <div className="flex items-center gap-2.5 flex-wrap">
@@ -1044,11 +994,19 @@ export default function HealthProfile() {
                 onChange={handleChange}
                 className="w-full rounded-2xl border border-[#176B38]/20 bg-[#FAF8F0] px-4 py-2.5 text-sm text-[#202B25] font-medium focus:border-[#176B38] focus:bg-white focus:outline-none transition-all shadow-2xs"
               >
+                {!profile.gender && (
+                  <option value="" disabled>
+                    Select gender...
+                  </option>
+                )}
                 <option value="Male">Male</option>
                 <option value="Female">Female</option>
                 <option value="Other">Other</option>
                 <option value="Prefer not to say">Prefer not to say</option>
               </select>
+              {formErrors.gender && (
+                <p className="mt-1 text-xs font-medium text-rose-600">{formErrors.gender}</p>
+              )}
             </div>
 
             {/* Height */}

@@ -45,6 +45,7 @@ export function normalizeProfileForUI(backendData, user) {
       otherRestriction: '',
       additionalNotes: '',
       onboardingCompleted: false,
+      avatarUrl: user?.avatar_url || user?.profile_picture || '',
       bmi: null,
       bmiCategory: null,
     };
@@ -94,6 +95,12 @@ export function normalizeProfileForUI(backendData, user) {
     onboardingCompleted: Boolean(
       backendData.onboarding_completed ?? backendData.profile_completed ?? false
     ),
+    avatarUrl:
+      backendData.avatar_url ||
+      backendData.profile_picture ||
+      user?.avatar_url ||
+      user?.profile_picture ||
+      '',
     bmi: backendData.bmi ?? null,
     bmiCategory: backendData.bmi_category ?? null,
   };
